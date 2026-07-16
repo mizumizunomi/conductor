@@ -12,6 +12,21 @@ export function isRunning(run) {
   return ["queued", "running"].includes(run?.status);
 }
 
+export function resolveRunRouting(agentId, engine, dialsOverridden) {
+  const codexDirect = agentId === "__codex_direct__";
+  const orchestrate = agentId === "__auto__" || (!agentId && engine === "claude");
+  const useAgentDefaults = Boolean(agentId)
+    && !["__auto__", "__codex_direct__"].includes(agentId)
+    && !dialsOverridden;
+  return {
+    codexDirect,
+    orchestrate,
+    useAgentDefaults,
+    agent: orchestrate || codexDirect ? undefined : agentId || undefined,
+    engine: useAgentDefaults ? undefined : codexDirect ? "codex" : engine,
+  };
+}
+
 export function runsToMessages(runs) {
   return runs
     .filter((run) => ["done", "error", "cancelled"].includes(run.status))

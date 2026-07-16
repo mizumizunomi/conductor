@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api.js";
 import { isRunning } from "./runState.js";
 
@@ -43,11 +43,11 @@ function DiffView({ text }) {
   );
 }
 
-function FileView({ content }) {
+function FileView({ content, focusLine }) {
   return (
     <div className="code-view">
       {(content || "").split("\n").map((line, index) => (
-        <div className="code-line" key={index}><span>{index + 1}</span><code>{line || " "}</code></div>
+        <div className={`code-line ${focusLine === index + 1 ? "focus" : ""}`} key={index}><span>{index + 1}</span><code>{line || " "}</code></div>
       ))}
     </div>
   );
@@ -68,6 +68,12 @@ export default function WorkspaceConsole({ run, cwd }) {
   const [actorFilter, setActorFilter] = useState("");
   const [copied, setCopied] = useState(false);
   const [listQuery, setListQuery] = useState("");
+  const [searchMatches, setSearchMatches] = useState([]);
+  const [searching, setSearching] = useState(false);
+  const [checks, setChecks] = useState([]);
+  const [verificationRun, setVerificationRun] = useState(null);
+  const verificationSubscription = useRef(null);
+  const viewerEnd = useRef(null);
 
   const activity = useMemo(() => run?.activity || [], [run?.activity]);
   const runFiles = useMemo(
@@ -94,6 +100,7 @@ export default function WorkspaceConsole({ run, cwd }) {
   const liveViewerPath = ["diff", "file"].includes(viewer.type) ? viewer.title : "";
   const liveViewerType = liveViewerPath ? viewer.type : "";
   const normalizedQuery = listQuery.trim().toLocaleLowerCase();
+  const workspaceRunning = isRunning(run) || isRunning(verificationRun);
   const visibleChanges = normalizedQuery
     ? changes.filter((change) => change.path.toLocaleLowerCase().includes(normalizedQuery))
     : changes;
@@ -123,7 +130,13 @@ export default function WorkspaceConsole({ run, cwd }) {
       if (preview && liveViewerType === "diff") {
         setViewer({ type: "diff", title: liveViewerPath, content: preview.diff, truncated: preview.truncated });
       } else if (preview && liveViewerType === "file") {
-        setViewer({ type: "file", title: liveViewerPath, content: preview.content, language: preview.language });
+        setViewer((current) => ({
+          type: "file",
+          title: liveViewerPath,
+          content: preview.content,
+          language: preview.language,
+          line: current.line,
+        }));
       }
       setError(null);
     } catch (err) {
@@ -138,6 +151,7 @@ export default function WorkspaceConsole({ run, cwd }) {
     setViewer({ type: "empty", title: "Выбери событие или файл" });
     setSelectedActivity(null);
     setFollow(true);
+    setSearchMatches([]);
   }, [effectiveCwd]);
 
   useEffect(() => {
@@ -152,10 +166,53 @@ export default function WorkspaceConsole({ run, cwd }) {
   }, [refreshWorkspace]);
 
   useEffect(() => {
-    if (!isRunning(run)) return undefined;
+    let active = true;
+    api.getVerificationChecks(effectiveCwd)
+      .then((result) => {
+        if (active) setChecks(result.checks || []);
+      })
+      .catch((err) => {
+        if (active) setError(err.message);
+      });
+    return () => { active = false; };
+  }, [effectiveCwd]);
+
+  useEffect(() => {
+    if (mode !== "files" || listQuery.trim().length < 2) {
+      setSearchMatches([]);
+      setSearching(false);
+      return undefined;
+    }
+    let active = true;
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      api.searchWorkspace(effectiveCwd, listQuery.trim())
+        .then((result) => {
+          if (active) {
+            setSearchMatches(result.matches || []);
+            setError(null);
+          }
+        })
+        .catch((err) => {
+          if (active) setError(err.message);
+        })
+        .finally(() => {
+          if (active) setSearching(false);
+        });
+    }, 280);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [effectiveCwd, listQuery, mode]);
+
+  useEffect(() => () => verificationSubscription.current?.(), []);
+
+  useEffect(() => {
+    if (!workspaceRunning) return undefined;
     const timer = window.setInterval(refreshWorkspace, 1600);
     return () => window.clearInterval(timer);
-  }, [run, refreshWorkspace]);
+  }, [workspaceRunning, refreshWorkspace]);
 
   useEffect(() => {
     if (!follow || !visibleActivity.length) return;
@@ -163,6 +220,10 @@ export default function WorkspaceConsole({ run, cwd }) {
     setSelectedActivity(latest);
     setViewer({ type: "activity", title: latest.title, content: latest.detail, event: latest });
   }, [visibleActivity, follow]);
+
+  useEffect(() => {
+    if (viewer.type === "terminal") viewerEnd.current?.scrollIntoView({ block: "end" });
+  }, [viewer.type, viewer.content]);
 
   const inspectActivity = (event) => {
     setFollow(false);
@@ -190,7 +251,7 @@ export default function WorkspaceConsole({ run, cwd }) {
     setViewer({ type: "loading", title: entry.path });
     try {
       const result = await api.getWorkspaceFile(effectiveCwd, entry.path);
-      setViewer({ type: "file", title: entry.path, content: result.content, language: result.language });
+      setViewer({ type: "file", title: entry.path, content: result.content, language: result.language, line: entry.line });
     } catch (err) {
       setViewer({ type: "error", title: entry.path, content: err.message });
     }
@@ -200,6 +261,49 @@ export default function WorkspaceConsole({ run, cwd }) {
     const parts = directory.split("/").filter(Boolean);
     parts.pop();
     setDirectory(parts.join("/"));
+  };
+
+  const runCheck = async (check) => {
+    if (isRunning(verificationRun)) {
+      setViewer({
+        type: "terminal",
+        title: verificationRun.params?.check || "Verification",
+        content: (verificationRun.logs || []).join("\n"),
+        runId: verificationRun.id,
+      });
+      return;
+    }
+    setError(null);
+    try {
+      const job = await api.startVerification({ cwd: effectiveCwd || undefined, check: check.id });
+      setVerificationRun(job);
+      setViewer({ type: "terminal", title: check.label, content: "Queued…", runId: job.id });
+      verificationSubscription.current?.();
+      verificationSubscription.current = api.streamRun(
+        job.id,
+        (snapshot) => {
+          setVerificationRun(snapshot);
+          setViewer((current) => current.type === "terminal" && current.runId === snapshot.id
+            ? { ...current, content: (snapshot.logs || []).join("\n") }
+            : current);
+        },
+        (snapshot) => {
+          setVerificationRun(snapshot);
+          verificationSubscription.current = null;
+        }
+      );
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const cancelVerification = async () => {
+    if (!verificationRun?.id) return;
+    try {
+      await api.cancelRun(verificationRun.id);
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
   const copyViewer = async () => {
@@ -217,7 +321,7 @@ export default function WorkspaceConsole({ run, cwd }) {
     <section className="workspace-console" aria-label="Workspace Console">
       <div className="workspace-console-head">
         <div>
-          <span className={`dot ${isRunning(run) ? "run" : run?.status === "done" ? "ok" : ""}`} />
+          <span className={`dot ${workspaceRunning ? "run" : run?.status === "done" || verificationRun?.status === "done" ? "ok" : ""}`} />
           <strong>Workspace Console</strong>
           <span className="workspace-path" title={effectiveCwd || "Workbench root"}>{effectiveCwd || "Workbench root"}</span>
         </div>
@@ -247,6 +351,7 @@ export default function WorkspaceConsole({ run, cwd }) {
               ["activity", "Activity", activity.length],
               ["changes", "Changes", changes.length],
               ["files", "Files", tree.length],
+              ["checks", "Checks", checks.length],
             ].map(([id, label, count]) => (
               <button key={id} role="tab" aria-selected={mode === id} className={mode === id ? "active" : ""} onClick={() => { setMode(id); setListQuery(""); }}>
                 {label}<span>{count}</span>
@@ -300,15 +405,55 @@ export default function WorkspaceConsole({ run, cwd }) {
                   <button onClick={parentDirectory} disabled={!directory}>← up</button>
                   <span title={directory}>{directory || "/"}</span>
                 </div>
-                <div className="console-filter"><input value={listQuery} onChange={(event) => setListQuery(event.target.value)} placeholder="Filter this folder" aria-label="Фильтр файлов" /></div>
-                {!tree.length && <div className="console-empty">Папка пуста.</div>}
-                {visibleTree.map((entry) => (
-                  <button className="file-row" key={entry.path} onClick={() => inspectFile(entry)}>
-                    <span className="file-kind"><Icon kind={entry.kind === "directory" ? "folder" : "file"} /></span>
-                    <span title={entry.path}>{entry.name}{entry.kind === "directory" ? "/" : ""}</span>
-                    {entry.kind === "file" && <small>{entry.language}</small>}
-                  </button>
-                ))}
+                <div className="console-filter"><input value={listQuery} onChange={(event) => setListQuery(event.target.value)} placeholder="Search workspace (2+ chars)" aria-label="Поиск по workspace" /></div>
+                {normalizedQuery.length >= 2 ? (
+                  <>
+                    {searching && <div className="console-empty">Поиск по коду…</div>}
+                    {!searching && !searchMatches.length && <div className="console-empty">Совпадений нет.</div>}
+                    {searchMatches.map((match) => (
+                      <button className="file-row search-row" key={`${match.path}:${match.line}`} onClick={() => inspectFile({ ...match, kind: "file" })}>
+                        <span className="search-line">{match.line}</span>
+                        <span title={`${match.path}:${match.line}`}><strong>{match.path}</strong><small>{match.preview}</small></span>
+                      </button>
+                    ))}
+                  </>
+                ) : (
+                  <>
+                    {!tree.length && <div className="console-empty">Папка пуста.</div>}
+                    {visibleTree.map((entry) => (
+                      <button className="file-row" key={entry.path} onClick={() => inspectFile(entry)}>
+                        <span className="file-kind"><Icon kind={entry.kind === "directory" ? "folder" : "file"} /></span>
+                        <span title={entry.path}>{entry.name}{entry.kind === "directory" ? "/" : ""}</span>
+                        {entry.kind === "file" && <small>{entry.language}</small>}
+                      </button>
+                    ))}
+                  </>
+                )}
+              </>
+            )}
+
+            {mode === "checks" && (
+              <>
+                <div className="console-list-tools">
+                  <span>{verificationRun ? `${verificationRun.status} · run #${verificationRun.id}` : "project verification"}</span>
+                  {isRunning(verificationRun) && <button className="danger" onClick={cancelVerification}>cancel</button>}
+                </div>
+                {!checks.length && <div className="console-empty">Для этого workspace не найдены test/build/lint scripts или pytest.</div>}
+                {checks.map((check) => {
+                  const active = isRunning(verificationRun) && verificationRun.params?.check === check.id;
+                  const latest = verificationRun?.params?.check === check.id ? verificationRun.status : null;
+                  const state = active ? "running" : latest === "done" ? "passed" : latest === "error" ? "failed" : "run";
+                  return (
+                    <button className={`check-row ${active ? "active" : ""} ${latest || ""}`} key={check.id} onClick={() => runCheck(check)}>
+                      <span className={`activity-icon ${active ? "command" : "tool_result"}`}><Icon kind={active ? "command" : "tool_result"} /></span>
+                      <span>
+                        <strong>{check.label}</strong>
+                        <small>{check.cwd} · {check.command}</small>
+                      </span>
+                      <b>{state}</b>
+                    </button>
+                  );
+                })}
               </>
             )}
           </div>
@@ -328,8 +473,9 @@ export default function WorkspaceConsole({ run, cwd }) {
           </div>
           <div className="viewer-body">
             {viewer.type === "diff" && (viewer.content ? <DiffView text={viewer.content} /> : <div className="console-empty">Для файла нет текстового diff.</div>)}
-            {viewer.type === "file" && <FileView content={viewer.content} />}
+            {viewer.type === "file" && <FileView content={viewer.content} focusLine={viewer.line} />}
             {viewer.type === "activity" && <pre className="activity-detail">{viewer.content || "Событие без дополнительного вывода."}</pre>}
+            {viewer.type === "terminal" && <pre className="activity-detail terminal-output">{viewer.content || "Ожидание вывода…"}</pre>}
             {viewer.type === "loading" && <div className="console-empty">Загрузка…</div>}
             {viewer.type === "error" && <div className="console-error">{viewer.content}</div>}
             {viewer.type === "empty" && (
@@ -339,6 +485,7 @@ export default function WorkspaceConsole({ run, cwd }) {
                 <span>Команды, tool calls, code, files и diff остаются внутри Conductor.</span>
               </div>
             )}
+            <div ref={viewerEnd} />
           </div>
           {viewer.truncated && <div className="viewer-warning">Diff обрезан для производительности.</div>}
           {error && <div className="viewer-warning error">{error}</div>}

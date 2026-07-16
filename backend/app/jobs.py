@@ -25,8 +25,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import agents, config, engines, history, memory, orchestrator
-from .procio import ProcessCancelled
+from . import agents, config, engines, history, memory, orchestrator, verification
+from .procio import ProcessCancelled, popen_stream
 
 _ids = itertools.count(1)
 JOBS: dict[str, "Job"] = {}
@@ -451,7 +451,86 @@ async def _run_job(job: Job) -> dict:
         return await _run_chat(job)
     if job.type == "orchestrate":
         return await _run_orchestrate(job)
+    if job.type == "verify":
+        return await _run_verify(job)
     raise ValueError(f"unknown job type: {job.type}")
+
+
+async def _run_verify(job: Job) -> dict:
+    """Run one discovered test/build/lint check and stream its output."""
+    p = job.params
+    spec = verification.resolve_check(p.get("cwd"), p.get("check", ""))
+    command = subprocess.list2cmdline(list(spec.args))
+    step_index = job.start_step(spec.label, detail=command)
+    job.add_activity(
+        {
+            "kind": "command",
+            "title": spec.label,
+            "detail": command,
+            "engine": "local",
+            "agent": "verification",
+            "phase": spec.kind,
+            "meta": {"cwd": spec.cwd, "state": "running"},
+        }
+    )
+
+    try:
+        async with _workspace_write_guard(spec.cwd, "workspace-write"):
+            returncode, lines = await asyncio.to_thread(
+                popen_stream,
+                list(spec.args),
+                spec.cwd,
+                job.log,
+                spec.timeout_sec,
+                None,
+                bool(p.get("visible_console")),
+                job.cancel_event,
+            )
+    except ProcessCancelled:
+        job.fail_step("cancelled", index=step_index)
+        raise
+    except Exception as exc:
+        job.fail_step(str(exc), index=step_index)
+        job.add_activity(
+            {
+                "kind": "error",
+                "title": f"{spec.label}: runner error",
+                "detail": str(exc),
+                "engine": "local",
+                "agent": "verification",
+                "phase": spec.kind,
+            }
+        )
+        raise
+
+    output = "\n".join(lines)
+    tail = output[-12_000:]
+    ok = returncode == 0
+    detail = f"exit code {returncode}"
+    if ok:
+        job.finish_step(detail, index=step_index)
+    else:
+        job.fail_step(detail, index=step_index)
+    job.add_activity(
+        {
+            "kind": "tool_result" if ok else "error",
+            "title": f"{spec.label}: {'passed' if ok else 'failed'}",
+            "detail": tail,
+            "engine": "local",
+            "agent": "verification",
+            "phase": spec.kind,
+            "meta": {"exit_code": returncode, "state": "done" if ok else "error"},
+        }
+    )
+    return {
+        "type": "result",
+        "result": f"{spec.label}: {'passed' if ok else 'failed'} ({detail})",
+        "full_text": output[-200_000:],
+        "is_error": not ok,
+        "returncode": returncode,
+        "engine": "local",
+        "check": spec.id,
+    }
 
 
 async def _run_one_step(

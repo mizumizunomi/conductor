@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import agents, config, history, jobs, mcp, memory, workspace
+from . import agents, config, history, jobs, mcp, memory, verification, workspace
 
 _log = logging.getLogger("conductor")
 
@@ -170,6 +170,46 @@ def workspace_diff(cwd: str | None = None, path: str | None = None):
         return workspace.git_diff(cwd, path)
     except workspace.WorkspaceError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/workspace/search")
+def workspace_search(cwd: str | None = None, q: str = "", limit: int = 100):
+    try:
+        return workspace.search_text(cwd, q, limit)
+    except workspace.WorkspaceError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+class VerificationRequest(BaseModel):
+    check: str = Field(min_length=1, max_length=200)
+    cwd: str | None = None
+    visible_console: bool = False
+
+
+@app.get("/api/verification")
+def verification_checks(cwd: str | None = None):
+    try:
+        return verification.discover_checks(cwd)
+    except verification.VerificationError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/verification")
+def run_verification(body: VerificationRequest):
+    try:
+        resolved = config.resolve_workspace(body.cwd) if body.cwd else str(config.WORKBENCH.resolve())
+        verification.resolve_check(resolved, body.check)
+    except (ValueError, verification.VerificationError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    job = jobs.enqueue(
+        "verify",
+        {
+            "check": body.check,
+            "cwd": resolved,
+            "visible_console": body.visible_console,
+        },
+    )
+    return job.to_dict()
 
 
 # ---- MCP servers the engines can reach (Phase 12) ---------------------------

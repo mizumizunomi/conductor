@@ -11,6 +11,11 @@ POST /api/chat
      -> auto: planner -> dependency DAG -> optional Ultracode verification -> synthesis
   -> persist snapshots/events in SQLite
   -> stream complete snapshots over SSE
+
+GET/POST /api/verification
+  -> discover an allowlisted project check id
+  -> durable verify Job -> pytest or npm test/build/lint
+  -> stream stdout and terminal status over the same SSE contract
 ```
 
 The UI keeps one active run per conversation, so work can continue in a background thread while Roman opens another. Reopening a thread rebuilds the transcript from SQLite rather than trusting transient React state.
@@ -54,15 +59,25 @@ For a writing run in a Git workspace, Conductor fingerprints dirty/untracked fil
 
 ### Workspace inspection API
 
-`workspace.py` provides four read-only endpoints: directory listing, text-file preview, Git status and
-per-file diff. Every request resolves the selected workspace through the same allowlist used for agent
+`workspace.py` provides five read-only endpoints: directory listing, text-file preview, workspace text
+search, Git status and per-file diff. Every request resolves the selected workspace through the same allowlist used for agent
 execution, then resolves the requested path again below that root. Traversal and symlink escapes fail
 before filesystem access. Generated/dependency directories are hidden; secrets, credentials, keys,
 binary files and files above 2 MB are not previewed. Directory/status results are capped at 1000 entries
 and diff output at 500k characters.
 
-The React Workspace Console polls status and the currently open file/diff while a run is active. This is
-visibility only: it does not expose a shell input, write endpoint, automatic apply, commit, merge or push.
+Search uses fixed-string ripgrep with generated/dependency and sensitive globs excluded, then validates
+every returned path through the same preview guard before returning it. The React Workspace Console polls
+status and the currently open file/diff while a run is active. This is visibility only: it does not expose
+a shell input, write endpoint, automatic apply, commit, merge or push.
+
+### Local verification
+
+`verification.py` inspects the selected root and immediate project directories. It exposes only local
+pytest environments and existing package scripts named `test`, `build`, or `lint`. The POST endpoint
+accepts the discovered id rather than argv; the id is rediscovered before every run, preventing a client
+from smuggling arbitrary command text. Verification uses the normal job queue, persistence, cancellation,
+per-workspace writer lock and process-tree timeout. Its stdout is visible in the Checks terminal.
 
 ## Cancellation
 

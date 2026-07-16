@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isRunning, runsToMessages, sumCounts } from "./runState.js";
+import { isRunning, resolveRunRouting, runsToMessages, sumCounts } from "./runState.js";
 
 test("sumCounts accumulates numeric orchestration telemetry", () => {
   assert.deepEqual(
@@ -31,4 +31,22 @@ test("isRunning is scoped to active statuses", () => {
   assert.equal(isRunning({ status: "queued" }), true);
   assert.equal(isRunning({ status: "running" }), true);
   assert.equal(isRunning({ status: "done" }), false);
+});
+
+test("run routing preserves Claude orchestration and Codex continuity mode", () => {
+  assert.deepEqual(resolveRunRouting("", "claude", false), {
+    codexDirect: false,
+    orchestrate: true,
+    useAgentDefaults: false,
+    agent: undefined,
+    engine: "claude",
+  });
+  assert.deepEqual(resolveRunRouting("__codex_direct__", "codex", false), {
+    codexDirect: true,
+    orchestrate: false,
+    useAgentDefaults: false,
+    agent: undefined,
+    engine: "codex",
+  });
+  assert.equal(resolveRunRouting("code-executor", "claude", false).useAgentDefaults, true);
 });

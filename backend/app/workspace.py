@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import difflib
+import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,7 @@ from . import config
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_DIFF_CHARS = 500_000
 MAX_ENTRIES = 1_000
+MAX_SEARCH_RESULTS = 250
 
 _SKIP_DIRS = {
     ".git",
@@ -78,6 +81,9 @@ def _entry(root: Path, relative: str | None, *, must_exist: bool = True) -> Path
         raise WorkspaceError("path escapes the selected workspace")
     if must_exist and not candidate.exists():
         raise WorkspaceError(f"path not found: {relative}")
+    parts = candidate.relative_to(root).parts if candidate != root else ()
+    if any(part in _SKIP_DIRS for part in parts):
+        raise WorkspaceError("path is not exposed in the workspace console")
     if _is_sensitive(candidate):
         raise WorkspaceError("sensitive files are not exposed in the workspace console")
     return candidate
@@ -144,6 +150,104 @@ def read_file(cwd: str | None, relative: str) -> dict:
         "size": size,
         "modified_at": path.stat().st_mtime,
         "language": _LANGUAGES.get(path.suffix.lower(), "text"),
+    }
+
+
+def search_text(cwd: str | None, query: str, limit: int = 100) -> dict:
+    """Search workspace text with ripgrep while preserving preview guardrails."""
+    root = _root(cwd)
+    clean_query = query.strip()
+    if len(clean_query) < 2:
+        raise WorkspaceError("search query must contain at least 2 characters")
+    if len(clean_query) > 200:
+        raise WorkspaceError("search query is too long")
+    safe_limit = max(1, min(limit, MAX_SEARCH_RESULTS))
+    rg = shutil.which("rg")
+    if not rg:
+        raise WorkspaceError("ripgrep is not available")
+    args = [
+        rg,
+        "--json",
+        "--fixed-strings",
+        "--smart-case",
+        "--line-number",
+        "--color",
+        "never",
+        "--glob",
+        "!**/.git/**",
+        "--glob",
+        "!**/.next/**",
+        "--glob",
+        "!**/.venv/**",
+        "--glob",
+        "!**/dist/**",
+        "--glob",
+        "!**/node_modules/**",
+        "--glob",
+        "!**/uploads/**",
+        "--glob",
+        "!**/.env*",
+        "--glob",
+        "!**/*.key",
+        "--glob",
+        "!**/*.pem",
+        "--glob",
+        "!**/*.pfx",
+        "--glob",
+        "!**/*.secret",
+        "--",
+        clean_query,
+        ".",
+    ]
+    try:
+        result = subprocess.run(
+            args,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=12,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise WorkspaceError(f"workspace search failed: {exc}") from exc
+    if result.returncode not in {0, 1}:
+        detail = result.stderr.strip() or f"ripgrep exited with {result.returncode}"
+        raise WorkspaceError(f"workspace search failed: {detail}")
+
+    matches: list[dict[str, Any]] = []
+    truncated = False
+    for raw in result.stdout.splitlines():
+        try:
+            event = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if event.get("type") != "match":
+            continue
+        data = event.get("data") or {}
+        relative = str((data.get("path") or {}).get("text") or "").replace("\\", "/")
+        try:
+            path = _entry(root, relative)
+        except WorkspaceError:
+            continue
+        if not path.is_file():
+            continue
+        if len(matches) >= safe_limit:
+            truncated = True
+            break
+        matches.append(
+            {
+                "path": _relative(root, path),
+                "line": int(data.get("line_number") or 0),
+                "preview": str((data.get("lines") or {}).get("text") or "").rstrip("\r\n")[:500],
+            }
+        )
+    return {
+        "root": str(root),
+        "query": clean_query,
+        "matches": matches,
+        "truncated": truncated,
     }
 
 

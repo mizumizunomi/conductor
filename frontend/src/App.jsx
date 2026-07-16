@@ -3,7 +3,7 @@ import * as api from "./api.js";
 import AgentForm from "./AgentForm.jsx";
 import Markdown from "./Markdown.jsx";
 import WorkspaceConsole from "./WorkspaceConsole.jsx";
-import { isRunning, runsToMessages, sumCounts } from "./runState.js";
+import { isRunning, resolveRunRouting, runsToMessages, sumCounts } from "./runState.js";
 
 // UI labels for the load dial. The backend owns the real level list
 // (/api/capabilities) and the per-engine effort translation; this map only
@@ -176,6 +176,7 @@ export default function App() {
   // Claude restores a valid Claude model. Also drop `fast` when the new
   // combination cannot serve it.
   const onEngineChange = (next) => {
+    if (agentId === "__codex_direct__" && next !== "codex") setAgentId("");
     setEngine(next);
     setDialsOverridden(true);
     const nextModel = next === "codex" ? caps?.codex_model ?? "gpt-5.6-sol" : "sonnet";
@@ -194,6 +195,17 @@ export default function App() {
   const onAgentChange = (id) => {
     setAgentId(id);
     setDialsOverridden(false);
+    if (!id || id === "__auto__") {
+      setEngine("claude");
+      setModel("sonnet");
+      return;
+    }
+    if (id === "__codex_direct__") {
+      setEngine("codex");
+      setModel(caps?.codex_model ?? "gpt-5.6-sol");
+      setSandbox("workspace-write");
+      return;
+    }
     const def = agents.find((a) => a.id === id);
     if (!def) return;
     if (def.engine) setEngine(def.engine);
@@ -418,18 +430,17 @@ export default function App() {
       // delegate to specialist agents (each delegated agent opens its own
       // window). An explicit "__auto__" also orchestrates. A real agent, or a
       // deliberate switch to Codex, stays a direct run.
-      const auto = agentId === "__auto__" || (!agentId && engine === "claude");
+      const routing = resolveRunRouting(agentId, engine, dialsOverridden);
       // With a real agent selected and its dials untouched, omit engine/model/load
       // so the saved definition decides. Send them whenever there is no agent,
       // or when Roman explicitly overrode one.
-      const useAgentDefaults = Boolean(agentId) && agentId !== "__auto__" && !dialsOverridden;
       const job = await api.sendChat({
         prompt: text,
-        agent: auto ? undefined : agentId || undefined,
-        orchestrate: auto || undefined,
-        engine: useAgentDefaults ? undefined : engine,
-        model: useAgentDefaults ? undefined : model,
-        load: useAgentDefaults ? undefined : load,
+        agent: routing.agent,
+        orchestrate: routing.orchestrate || undefined,
+        engine: routing.engine,
+        model: routing.useAgentDefaults ? undefined : model,
+        load: routing.useAgentDefaults ? undefined : load,
         speed,
         visible_console: visibleConsole,
         cwd: cwd || undefined,
@@ -782,7 +793,7 @@ export default function App() {
             </div>
 
             <div className="ctrl">
-              <label title="Права этого конкретного прогона">Режим</label>
+              <label title="Права этого конкретного прогона">Доступ</label>
               <select value={sandbox} onChange={(e) => setSandbox(e.target.value)}>
                 <option value="read-only">только чтение</option>
                 <option value="workspace-write">разрешить изменения</option>
@@ -812,9 +823,10 @@ export default function App() {
             </div>
 
             <div className="ctrl">
-              <label>Агент</label>
+              <label>Роль</label>
               <select value={agentId} onChange={(e) => onAgentChange(e.target.value)}>
-                <option value="">авто (оркестратор решит)</option>
+                <option value="">Claude - оркестратор (auto)</option>
+                <option value="__codex_direct__">Codex - исполнитель (direct)</option>
                 {agents.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name}

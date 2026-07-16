@@ -658,7 +658,7 @@ input[type="range"] {
 }
 .console-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   border-bottom: 1px solid var(--border);
 }
 .console-tabs button {
@@ -710,6 +710,7 @@ input[type="range"] {
   text-transform: uppercase;
 }
 .console-list-tools button.active { color: var(--ok); border-color: rgba(79, 208, 122, 0.4); }
+.console-list-tools button.danger { color: var(--err); border-color: rgba(255, 95, 86, 0.4); }
 .console-filter { padding: 7px 8px; border-bottom: 1px solid var(--border); }
 .console-filter input {
   width: 100%;
@@ -772,6 +773,46 @@ input[type="range"] {
   text-transform: uppercase;
   letter-spacing: 0.35px;
 }
+.search-row { align-items: flex-start; }
+.search-row .search-line {
+  min-width: 32px;
+  padding-top: 1px;
+  color: var(--codex);
+  font-size: 9.5px;
+  text-align: right;
+}
+.search-row > span:nth-child(2) { white-space: normal; }
+.search-row strong,
+.search-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-row strong { color: var(--text); font-size: 10.5px; font-weight: 500; }
+.search-row small { margin-top: 4px; color: var(--text-faint); font-size: 9px; }
+.check-row {
+  width: 100%;
+  min-height: 50px;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  border: 0;
+  border-bottom: 1px solid rgba(35, 39, 47, 0.65);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-dim);
+  text-align: left;
+}
+.check-row:hover,
+.check-row.active { background: var(--bg-raised); color: var(--text); }
+.check-row.active { box-shadow: inset 2px 0 0 var(--codex); }
+.check-row > span:nth-child(2) { min-width: 0; }
+.check-row strong,
+.check-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.check-row strong { color: var(--text); font-size: 11px; font-weight: 500; }
+.check-row small { margin-top: 3px; color: var(--text-faint); font-size: 9px; }
+.check-row b { color: var(--ok); font-size: 9px; font-weight: 600; text-transform: uppercase; }
+.check-row.active b { color: var(--codex); }
+.check-row.done b { color: var(--ok); }
+.check-row.error b { color: var(--err); }
 .file-kind { width: 18px; height: 18px; color: var(--text-faint); }
 .file-kind .icon { width: 15px; height: 15px; }
 .change-code {
@@ -833,6 +874,7 @@ input[type="range"] {
   user-select: none;
 }
 .code-line code { padding-right: 22px; color: #c7d2df; white-space: pre; }
+.code-line.focus { background: rgba(56, 199, 208, 0.12); box-shadow: inset 2px 0 0 var(--codex); }
 .diff-view .code-line.add { background: rgba(79, 208, 122, 0.09); }
 .diff-view .code-line.add code { color: #9ee6b5; }
 .diff-view .code-line.remove { background: rgba(255, 95, 86, 0.09); }
@@ -856,6 +898,7 @@ input[type="range"] {
 .viewer-placeholder span { max-width: 420px; font-size: 11px; line-height: 1.55; }
 .viewer-warning { padding: 6px 10px; border-top: 1px solid var(--border); color: var(--warn); font-size: 10px; }
 .viewer-warning.error { color: var(--err); }
+.terminal-output { color: #a9e8ba; background: #070a08; }
 
 /* ============================================================================
    Telemetry panel (right side)

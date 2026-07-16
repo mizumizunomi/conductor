@@ -36,6 +36,21 @@ export const getWorkspaceStatus = (cwd) =>
   req(`/api/workspace/status?${workspaceQuery(cwd)}`);
 export const getWorkspaceDiff = (cwd, path = "") =>
   req(`/api/workspace/diff?${workspaceQuery(cwd, path)}`);
+export const searchWorkspace = (cwd, query, limit = 100) => {
+  const params = new URLSearchParams();
+  if (cwd) params.set("cwd", cwd);
+  params.set("q", query);
+  params.set("limit", String(limit));
+  return req(`/api/workspace/search?${params}`);
+};
+export const getVerificationChecks = (cwd) =>
+  req(`/api/verification?${workspaceQuery(cwd)}`);
+export const startVerification = (body) =>
+  req("/api/verification", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
 
 export async function downloadBackup() {
   const res = await fetch("/api/export");
