@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "./api.js";
 import AgentForm from "./AgentForm.jsx";
+import CommandPalette from "./CommandPalette.jsx";
+import InspectorPanel from "./InspectorPanel.jsx";
 import Markdown from "./Markdown.jsx";
 import WorkspaceConsole from "./WorkspaceConsole.jsx";
 import { isRunning, resolveRunRouting, runsToMessages, sumCounts } from "./runState.js";
@@ -14,6 +16,22 @@ const LOAD_LABEL = {
   high: "High",
   ultracode: "Ultracode",
 };
+
+const QUICK_STARTS = [
+  { label: "Build a feature", prompt: "Изучи выбранный проект, предложи краткий план и реализуй следующую фичу: " },
+  { label: "Fix a bug", prompt: "Найди причину следующей проблемы, исправь её и проверь тестами: " },
+  { label: "Audit workspace", prompt: "Проведи технический аудит выбранного workspace. Найди самые важные риски и предложи приоритетный план исправлений." },
+  { label: "Improve UX", prompt: "Проанализируй текущий интерфейс проекта и реализуй наиболее ценные UX-улучшения с проверкой build/tests." },
+];
+
+function storedBoolean(key, fallback) {
+  try {
+    const value = window.localStorage.getItem(key);
+    return value == null ? fallback : value === "true";
+  } catch {
+    return fallback;
+  }
+}
 
 // Claude fast mode is Opus-only (PLAN.md §6); Codex has a native fast tier.
 function speedAvailable(engine, model) {
@@ -29,6 +47,10 @@ export default function App() {
 
   const [messages, setMessages] = useState([]);
   const [mainView, setMainView] = useState("chat");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(() => storedBoolean("conductor.sidebar", true));
+  const [inspectorOpen, setInspectorOpen] = useState(() => storedBoolean("conductor.inspector", true));
+  const [inspectorTab, setInspectorTab] = useState("run");
   const [inspectedRun, setInspectedRun] = useState(null);
   const [prompt, setPrompt] = useState("");
   const [engine, setEngine] = useState("claude");
@@ -83,12 +105,39 @@ export default function App() {
     activeConvRef.current = activeConv;
   }, [activeConv]);
 
+  useEffect(() => {
+    try { window.localStorage.setItem("conductor.sidebar", String(sidebarOpen)); } catch { /* local preference is optional */ }
+  }, [sidebarOpen]);
+
+  useEffect(() => {
+    try { window.localStorage.setItem("conductor.inspector", String(inspectorOpen)); } catch { /* local preference is optional */ }
+  }, [inspectorOpen]);
+
+  useEffect(() => {
+    const field = promptRef.current;
+    if (!field) return;
+    field.style.height = "auto";
+    field.style.height = `${Math.min(field.scrollHeight, 190)}px`;
+  }, [prompt]);
+
   // ---- hotkeys: composer, Workspace Console, and dismissible layers ----
   useEffect(() => {
     const onKey = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        newConversation();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         promptRef.current?.focus();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setPaletteOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setSidebarOpen((value) => !value);
+      } else if ((e.ctrlKey || e.metaKey) && e.code === "Backslash") {
+        e.preventDefault();
+        setInspectorOpen((value) => !value);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j") {
         e.preventDefault();
         setMainView((view) => view === "chat" ? "workspace" : "chat");
@@ -96,6 +145,7 @@ export default function App() {
         setEditing(null);
         setMemoryAgent(null);
         setMobilePane(null);
+        setPaletteOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -541,17 +591,76 @@ export default function App() {
     ...(run?.result?.artifacts?.changed_files || []),
     ...(run?.steps || []).flatMap((step) => step.artifacts?.changed_files || []),
   ]));
+  const activeConversationTitle = conversations.find((conversation) => conversation.id === activeConv)?.title || "New thread";
+  const selectedWorkspaceName = workspaces.find((workspace) => workspace.path === cwd)?.name || "Workbench";
+  const currentRunStep = [...(run?.steps || [])].reverse().find((step) => step.status === "running")
+    || [...(run?.steps || [])].reverse()[0];
+  const completedRunSteps = (run?.steps || []).filter((step) => step.status === "done").length;
+  const runProgress = run?.steps?.length
+    ? Math.round((completedRunSteps / run.steps.length) * 100)
+    : isRunning(run) ? 8 : run?.status === "done" ? 100 : 0;
+
+  const applyQuickStart = (value) => {
+    setPrompt(value);
+    window.setTimeout(() => promptRef.current?.focus(), 0);
+  };
+
+  const toggleInspector = () => {
+    if (window.matchMedia("(max-width: 1200px)").matches) {
+      setInspectorOpen(true);
+      setMobilePane("telemetry");
+    } else {
+      setInspectorOpen((value) => !value);
+    }
+  };
+
+  const commandItems = [
+    { id: "new-chat", label: "New thread", hint: "Start a clean conversation", group: "Action", icon: "chat", keywords: "новый чат", onSelect: newConversation },
+    { id: "view-chat", label: "Open Chat", hint: "Conversation and composer", group: "View", icon: "chat", onSelect: () => setMainView("chat") },
+    { id: "view-workspace", label: "Open Workspace", hint: "Activity, files, diffs and checks", group: "View", icon: "workspace", onSelect: () => setMainView("workspace") },
+    { id: "focus-composer", label: "Focus composer", hint: "Shortcut Ctrl K", group: "Action", icon: "action", onSelect: () => promptRef.current?.focus() },
+    { id: "toggle-threads", label: `${sidebarOpen ? "Hide" : "Show"} thread sidebar`, hint: "Shortcut Ctrl B", group: "Layout", icon: "panel", onSelect: () => setSidebarOpen((value) => !value) },
+    { id: "toggle-inspector", label: `${inspectorOpen ? "Hide" : "Show"} inspector`, hint: "Shortcut Ctrl \\", group: "Layout", icon: "panel", onSelect: toggleInspector },
+    { id: "create-agent", label: "Create agent", hint: "Add a saved specialist role", group: "Action", icon: "agent", onSelect: () => { setInspectorOpen(true); setInspectorTab("agents"); setEditing({}); } },
+    { id: "export", label: "Export backup", hint: "Download local workspace snapshot", group: "System", icon: "export", onSelect: exportBackup },
+    ...visibleConversations.slice(0, 6).map((conversation) => ({
+      id: `thread-${conversation.id}`,
+      label: conversation.title || "Untitled thread",
+      hint: "Open conversation",
+      group: "Thread",
+      icon: "thread",
+      keywords: "conversation беседа",
+      onSelect: () => openConversation(conversation.id),
+    })),
+    ...agents.slice(0, 6).map((agent) => ({
+      id: `agent-${agent.engine}-${agent.id}`,
+      label: agent.name,
+      hint: `${agent.engine} · ${agent.description || "saved agent"}`,
+      group: "Agent",
+      icon: "agent",
+      keywords: agent.id,
+      onSelect: () => { onAgentChange(agent.id); promptRef.current?.focus(); },
+    })),
+  ];
 
   return (
-    <div className="app">
+    <div className={`app ${sidebarOpen ? "" : "sidebar-closed"} ${inspectorOpen ? "" : "inspector-closed"}`}>
       {/* ---------------- conversations sidebar ---------------- */}
-      <aside className={`sidebar ${mobilePane === "chats" ? "mobile-open" : ""}`}>
+      <aside className={`sidebar ${sidebarOpen ? "" : "is-closed"} ${mobilePane === "chats" ? "mobile-open" : ""}`}>
         <div className="sidebar-head">
-          <span className="brand-mark">◆</span>
-          <button className="new-chat" onClick={newConversation}>
-            + Новый чат
+          <div className="sidebar-brand">
+            <svg viewBox="0 0 32 32" aria-hidden="true" className="brand-logo"><path d="M16 4 27 16 16 28 5 16z" /><path d="m11 16 5-6 5 6-5 6z" /></svg>
+            <span><strong>Conductor</strong><small>local orchestration</small></span>
+          </div>
+          <button className="sidebar-collapse" onClick={() => setSidebarOpen(false)} aria-label="Скрыть список бесед" title="Hide sidebar · Ctrl/Cmd+B">
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg>
           </button>
         </div>
+        <button className="new-chat" onClick={newConversation}>
+          <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="M12 5v14M5 12h14" /></svg>
+          <span>New thread</span>
+          <kbd>Ctrl N</kbd>
+        </button>
         <div className="conv-tools">
           <input
             type="search"
@@ -561,6 +670,7 @@ export default function App() {
             aria-label="Поиск бесед"
           />
         </div>
+        <div className="sidebar-label"><span>Threads</span><b>{visibleConversations.length}</b></div>
         <div className="conv-list">
           {visibleConversations.length === 0 && (
             <div className="conv-empty">Пока нет бесед.</div>
@@ -635,14 +745,17 @@ export default function App() {
       <div className="chat">
         <div className="header">
           <button
-            className="mobile-pane-btn chats-btn"
-            onClick={() => setMobilePane("chats")}
-            aria-label="Открыть список бесед"
+            className="chrome-icon"
+            onClick={() => window.matchMedia("(max-width: 780px)").matches ? setMobilePane("chats") : setSidebarOpen((value) => !value)}
+            aria-label={sidebarOpen ? "Скрыть список бесед" : "Открыть список бесед"}
+            title="Toggle threads · Ctrl/Cmd+B"
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg>
           </button>
-          <span className={`dot ${statusDot}`} />
-          <h1>Conductor</h1>
+          <div className="header-context">
+            <span className={`dot ${statusDot}`} />
+            <div><h1>{activeConversationTitle}</h1><small>{selectedWorkspaceName} · {agentId === "__codex_direct__" ? "Codex direct" : agentId ? agents.find((agent) => agent.id === agentId)?.name || agentId : "Claude orchestrator"}</small></div>
+          </div>
           <div className="view-switch" role="tablist" aria-label="Главный экран">
             <button role="tab" aria-selected={mainView === "chat"} className={mainView === "chat" ? "active" : ""} onClick={() => setMainView("chat")}>Chat</button>
             <button role="tab" aria-selected={mainView === "workspace"} className={mainView === "workspace" ? "active" : ""} onClick={() => setMainView("workspace")} title="Workspace Console · Ctrl/Cmd+J">
@@ -650,32 +763,31 @@ export default function App() {
               {isRunning(consoleRun) && <span className="live-pip" aria-label="agent running" />}
             </button>
           </div>
-          <span className="spacer" />
-          <button
-            className="mobile-pane-btn telemetry-btn"
-            onClick={() => setMobilePane("telemetry")}
-            aria-label="Открыть телеметрию"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="M4 19V9m6 10V5m6 14v-7m4 7H2" /></svg>
+          <button className="command-trigger" onClick={() => setPaletteOpen(true)} title="Command palette · Ctrl/Cmd+P">
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></svg>
+            <span>Search or run a command</span>
+            <kbd>Ctrl P</kbd>
           </button>
+          <span className="spacer" />
+          {run && <span className={`header-run-state ${run.status}`}><span className={`dot ${isRunning(run) ? "run" : run.status === "done" ? "ok" : "err"}`} />run #{run.id} · {run.status}</span>}
           {messages.some((m) => m.role === "error") && (
-            <button className="ghost-btn" onClick={clearFailed} title="Убрать ошибки из истории">
-              очистить ошибки
+            <button className="chrome-icon error" onClick={clearFailed} title="Убрать ошибки из истории" aria-label="Очистить ошибки">
+              <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="M5 5l14 14m0-14L5 19" /></svg>
             </button>
           )}
           {["queued", "running"].includes(run?.status) && (
-            <button className="cancel-btn" onClick={cancelActiveRun} title="Остановить активный прогон">
+            <button className="chrome-icon stop" onClick={cancelActiveRun} title="Остановить активный прогон" aria-label="Остановить активный прогон">
               <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><rect x="6" y="6" width="12" height="12" rx="1" /></svg>
-              остановить
             </button>
           )}
-          <span className="badge">{engine}</span>
-          <span className="badge">{LOAD_LABEL[load] ?? load}</span>
+          <button className={`chrome-icon inspector-toggle ${inspectorOpen ? "active" : ""}`} onClick={toggleInspector} aria-label="Переключить Inspector" title="Toggle inspector · Ctrl/Cmd+\\">
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></svg>
+          </button>
         </div>
 
         <div className={`messages ${mainView === "workspace" ? "view-hidden" : ""}`}>
           {bootError && (
-            <div className="msg error">
+            <div className="msg error" role="alert">
               <div className="msg-role">backend недоступен</div>
               {bootError}
               {"\n\n"}Подними backend: uvicorn app.main:app --port 8787
@@ -683,10 +795,20 @@ export default function App() {
           )}
 
           {!bootError && messages.length === 0 && (
-            <div className="empty">
-              Пульт готов. Поставь задачу — движки её выполнят.
-              <br />
-              Папка, агент, движок и нагрузка настраиваются на панели ниже.
+            <div className="empty-state">
+              <div className="empty-signal" aria-hidden="true"><span /><span /><span /></div>
+              <span className="eyebrow">Orchestration workspace</span>
+              <h2>What should we build?</h2>
+              <p>Claude plans and routes the work. Codex executes code. Every command, file and verification stays visible here.</p>
+              <div className="quick-starts">
+                {QUICK_STARTS.map((item) => (
+                  <button key={item.label} onClick={() => applyQuickStart(item.prompt)}>
+                    <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="m5 19 14-14M10 5h9v9" /></svg>
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="shortcut-line"><kbd>Ctrl K</kbd> focus composer <i /> <kbd>Ctrl P</kbd> command palette</div>
             </div>
           )}
 
@@ -704,7 +826,7 @@ export default function App() {
                 key={i}
                 className={`msg ${m.role === "user" ? "user" : m.role === "error" ? "error" : "agent"} ${m.meta?.runId ? "inspectable" : ""}`}
                 data-engine={engineTag}
-                role={m.meta?.runId ? "button" : undefined}
+                role={m.role === "error" ? "alert" : m.meta?.runId ? "button" : undefined}
                 tabIndex={m.meta?.runId ? 0 : undefined}
                 aria-label={m.meta?.runId ? `Открыть работу run ${m.meta.runId}` : undefined}
                 onClick={() => m.meta?.runId && inspectMessageRun(m.meta.runId)}
@@ -734,12 +856,17 @@ export default function App() {
           })}
 
           {busy && (
-            <div className="msg agent">
-              <div className="msg-role">{engine}</div>
-              <span className="hint">
-                {run?.status === "queued" ? "в очереди…" : "работает…"}
-                {run?.logs?.length ? ` · ${run.logs.length} строк лога` : ""}
-              </span>
+            <div className="live-run-card" role="status" aria-live="polite">
+              <div className="live-run-head">
+                <span className="live-run-icon"><span className="dot run" /></span>
+                <div><strong>{run?.status === "queued" ? "Preparing execution" : currentRunStep?.name || "Agent is working"}</strong><small>run #{run?.id || "…"} · {engine} · {LOAD_LABEL[load] ?? load}</small></div>
+                <button onClick={() => setMainView("workspace")}>Open workspace</button>
+              </div>
+              <div className="live-progress"><span style={{ width: `${runProgress}%` }} /></div>
+              <div className="live-run-foot">
+                <span>{currentRunStep?.detail || (run?.status === "queued" ? "Waiting for an execution slot" : "Streaming live activity")}</span>
+                <span>{run?.activity?.length || 0} events · {run?.logs?.length || 0} log lines</span>
+              </div>
             </div>
           )}
           <div ref={messagesEnd} />
@@ -747,7 +874,11 @@ export default function App() {
 
         {mainView === "workspace" && <WorkspaceConsole run={consoleRun} cwd={cwd} />}
 
-        <div className="composer">
+        <div className={`composer ${busy ? "is-busy" : ""}`}>
+          <div className="composer-label">
+            <span>Task</span>
+            <small>{agentId === "__codex_direct__" ? "Codex execution" : "Claude orchestration"} · {sandbox}</small>
+          </div>
           {attachments.length > 0 && (
             <div className="attachments">
               {attachments.map((a) => (
@@ -772,7 +903,7 @@ export default function App() {
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder="Сообщение…  (Enter — отправить, Shift+Enter — перенос, Ctrl/Cmd+K — фокус, Ctrl+V — вставить картинку)"
+            placeholder="Describe the outcome you want…"
             disabled={!!bootError}
           />
 
@@ -780,7 +911,7 @@ export default function App() {
           <div className="controls">
             <div className="ctrl">
               <label title="Папка, в которой работает агент (как рабочая папка в VS Code)">
-                Папка
+                Workspace
               </label>
               <select value={cwd} onChange={(e) => setCwd(e.target.value)}>
                 <option value="">Workbench (корень)</option>
@@ -793,7 +924,7 @@ export default function App() {
             </div>
 
             <div className="ctrl">
-              <label title="Права этого конкретного прогона">Доступ</label>
+              <label title="Права этого конкретного прогона">Access</label>
               <select value={sandbox} onChange={(e) => setSandbox(e.target.value)}>
                 <option value="read-only">только чтение</option>
                 <option value="workspace-write">разрешить изменения</option>
@@ -801,7 +932,7 @@ export default function App() {
             </div>
 
             <div className="ctrl">
-              <label>Файл</label>
+              <label>Context</label>
               <button
                 className="attach-btn"
                 onClick={() => fileInput.current?.click()}
@@ -811,7 +942,7 @@ export default function App() {
                 <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">
                   <path d="M8.5 12.5 14 7a3 3 0 0 1 4.2 4.2l-7.1 7.1a5 5 0 0 1-7.1-7.1l7.4-7.4" />
                 </svg>
-                прикрепить
+                attach
               </button>
               <input
                 ref={fileInput}
@@ -823,7 +954,7 @@ export default function App() {
             </div>
 
             <div className="ctrl">
-              <label>Роль</label>
+              <label>Role</label>
               <select value={agentId} onChange={(e) => onAgentChange(e.target.value)}>
                 <option value="">Claude - оркестратор (auto)</option>
                 <option value="__codex_direct__">Codex - исполнитель (direct)</option>
@@ -838,7 +969,7 @@ export default function App() {
             {advanced && (
               <>
                 <div className="ctrl">
-                  <label>Движок</label>
+                  <label>Engine</label>
                   <select value={engine} onChange={(e) => onEngineChange(e.target.value)}>
                     {(caps?.engines ?? ["claude", "codex"]).map((e) => (
                       <option key={e} value={e}>{e}</option>
@@ -847,7 +978,7 @@ export default function App() {
                 </div>
 
                 <div className="ctrl">
-                  <label>Модель</label>
+                  <label>Model</label>
                   <select value={model} onChange={(e) => onModelChange(e.target.value)}>
                     {engine === "claude" ? (
                       Object.keys(caps?.claude_models ?? { sonnet: 1, opus: 1 }).map((m) => (
@@ -864,7 +995,7 @@ export default function App() {
             )}
 
             <div className="ctrl">
-              <label>Нагрузка</label>
+              <label>Effort</label>
               <input
                 type="range"
                 min="0"
@@ -882,214 +1013,62 @@ export default function App() {
             {advanced && (
               <>
                 <div className="ctrl">
-                  <label>Скорость</label>
+                  <label>Speed</label>
                   <div className="toggle">
-                    <button className={speed === "standard" ? "on" : ""} onClick={() => setSpeed("standard")}>Стандарт</button>
+                    <button className={speed === "standard" ? "on" : ""} onClick={() => setSpeed("standard")}>Standard</button>
                     <button
                       className={speed === "fast" ? "on" : ""}
                       onClick={() => setSpeed("fast")}
                       disabled={!canFast}
                       title={canFast ? "Быстрый режим" : "Быстрый режим: Codex или Claude Opus"}
-                    >Быстрый</button>
+                    >Fast</button>
                   </div>
                 </div>
 
                 <div className="ctrl">
                   <label title="Открывать видимое окно терминала на каждый прогон">
-                    <input type="checkbox" checked={visibleConsole} onChange={(e) => setVisibleConsole(e.target.checked)} /> cmd
+                    <input type="checkbox" checked={visibleConsole} onChange={(e) => setVisibleConsole(e.target.checked)} /> console
                   </label>
                 </div>
               </>
             )}
 
             <span className="spacer" />
-            <button className="ghost-btn" onClick={() => setAdvanced((value) => !value)}>
-              {advanced ? "Скрыть настройки" : "Настройки"}
+            <button className="settings-toggle" onClick={() => setAdvanced((value) => !value)}>
+              <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4v6M6 14v6" /></svg>
+              {advanced ? "Less" : "More"}
             </button>
             <button className="send" onClick={send} disabled={busy || !prompt.trim() || !!bootError}>
-              {busy ? "…" : "Отправить"}
+              {busy ? "Running" : "Run"}
+              <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="m5 12 14-7-4 14-3-6z" /></svg>
             </button>
           </div>
         </div>
       </div>
 
-      {/* ---------------- live state panel ---------------- */}
-      <div className={`panel ${mobilePane === "telemetry" ? "mobile-open" : ""}`}>
-        <div className="section">
-          <h2>Телеметрия</h2>
-          {run ? (
-            <>
-              <div className="kv">
-                <span>статус</span>
-                <span
-                  style={{
-                    color:
-                      run.status === "done"
-                        ? "var(--ok)"
-                        : run.status === "error" || run.status === "cancelled"
-                        ? "var(--err)"
-                        : "var(--accent)",
-                  }}
-                >
-                  {run.status}
-                </span>
-              </div>
-              <div className="kv">
-                <span>id</span>
-                <span>{run.id}</span>
-              </div>
-              {run.started_at && (
-                <div className="kv">
-                  <span>время</span>
-                  <span>
-                    {(((run.finished_at ?? Date.now() / 1000) - run.started_at) || 0).toFixed(1)}s
-                  </span>
-                </div>
-              )}
-              {Object.entries(run.counts ?? {}).map(([k, v]) => (
-                <div className="kv" key={k}>
-                  <span>{k.replace(/_/g, " ")}</span>
-                  <span>{typeof v === "number" && k.includes("cost") ? `$${v.toFixed(4)}` : String(v)}</span>
-                </div>
-              ))}
-            </>
-          ) : (
-            <div className="hint">Ожидание задачи — движки в простое.</div>
-          )}
-        </div>
-
-        {run?.steps?.length > 0 && (
-          <div className="section">
-            <h2>Шаги</h2>
-            {run.steps.map((s, i) => (
-              <div className="step" key={i}>
-                <span
-                  className={`dot ${s.status === "done" ? "ok" : s.status === "error" ? "err" : "run"}`}
-                />
-                <div className="step-body">
-                  <div>{s.name}</div>
-                  {s.detail && <div className="step-detail">{s.detail}</div>}
-                  {s.metrics && Object.keys(s.metrics).length > 0 && (
-                    <div className="step-detail">
-                      {s.metrics.input_tokens ?? 0}→{s.metrics.output_tokens ?? 0} tok
-                      {s.metrics.total_cost_usd != null ? ` · $${s.metrics.total_cost_usd.toFixed(4)}` : ""}
-                    </div>
-                  )}
-                  {s.artifacts?.changed_files?.length > 0 && (
-                    <div className="step-detail">{s.artifacts.changed_files.length} file(s) changed</div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {runArtifactFiles.length > 0 && (
-          <div className="section">
-            <h2>Artifacts ({runArtifactFiles.length})</h2>
-            <div className="artifact-list">
-              {runArtifactFiles.map((path) => <div key={path}>{path}</div>)}
-            </div>
-          </div>
-        )}
-
-        {run?.logs?.length > 0 && (
-          <div className="section">
-            <h2>Логи</h2>
-            <div className="logs">{run.logs.join("\n")}</div>
-          </div>
-        )}
-
-        {Object.keys(sessionCounts).length > 0 && (
-          <div className="section">
-            <h2>Сессия</h2>
-            {Object.entries(sessionCounts).map(([k, v]) => (
-              <div className="kv" key={k}>
-                <span>{k.replace(/_/g, " ")}</span>
-                <span>{k.includes("cost") ? `$${v.toFixed(4)}` : String(v)}</span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <div className="section">
-          <h2>
-            Реестр агентов ({agents.length})
-            <button className="add-btn" onClick={() => setEditing({})} title="Создать агента">
-              + создать
-            </button>
-          </h2>
-          {agents.length === 0 ? (
-            <div className="hint">Пока нет агентов. Создай первого.</div>
-          ) : (
-            agents.map((a) => (
-              <div
-                className={`agent-row ${a.editable ? "clickable" : ""} ${
-                  agentId === a.id ? "selected" : ""
-                }`}
-                key={`${a.engine}:${a.id}`}
-                onClick={() => a.editable && setEditing(a)}
-                title={a.editable ? "Кликни чтобы отредактировать" : "Агент воркбенча (read-only)"}
-              >
-                <div className="agent-name">
-                  {a.name} <span className="badge">{a.engine}</span>
-                  {!a.editable && <span className="badge">ro</span>}
-                  <button
-                    className="memory-btn"
-                    onClick={(e) => openAgentMemory(a, e)}
-                    title="Память агента"
-                    aria-label={`Открыть память агента ${a.name}`}
-                  >
-                    память
-                  </button>
-                </div>
-                {a.description && <div className="agent-desc">{a.description}</div>}
-              </div>
-            ))
-          )}
-        </div>
-
-        {mcpServers.length > 0 && (
-          <div className="section">
-            <h2>MCP инструменты ({mcpServers.length})</h2>
-            {mcpServers.map((s) => (
-              <div className="kv" key={`${s.engine}:${s.name}`} title={s.status}>
-                <span>
-                  <span
-                    className={`dot ${s.connected ? "ok" : "err"}`}
-                    style={{ marginRight: "0.4em" }}
-                  />
-                  {s.name}
-                </span>
-                <span className="badge">{s.engine}</span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <div className="section">
-          <h2>Система</h2>
-          <div className="kv">
-            <span>backend</span>
-            <span style={{ color: health?.ok ? "var(--ok)" : "var(--err)" }}>
-              {health?.ok ? "ok" : "down"}
-            </span>
-          </div>
-          {health?.engines && (
-            <div className="kv">
-              <span>движки</span>
-              <span>{health.engines.join(", ")}</span>
-            </div>
-          )}
-          <button className="system-action" onClick={exportBackup}>
-            Экспорт backup
-          </button>
-        </div>
-      </div>
+      <InspectorPanel
+        mobileOpen={mobilePane === "telemetry"}
+        run={run}
+        sessionCounts={sessionCounts}
+        artifacts={runArtifactFiles}
+        agents={agents}
+        agentId={agentId}
+        onSelectAgent={onAgentChange}
+        onCreateAgent={() => setEditing({})}
+        onEditAgent={setEditing}
+        onOpenAgentMemory={openAgentMemory}
+        mcpServers={mcpServers}
+        health={health}
+        onExport={exportBackup}
+        tab={inspectorTab}
+        onTabChange={setInspectorTab}
+      />
 
       {mobilePane && (
         <button className="mobile-scrim" onClick={() => setMobilePane(null)} aria-label="Закрыть панель" />
       )}
+
+      <CommandPalette open={paletteOpen} items={commandItems} onClose={() => setPaletteOpen(false)} />
 
       {editing && (
         <AgentForm

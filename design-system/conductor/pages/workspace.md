@@ -1,0 +1,38 @@
+# Conductor Workspace Override
+
+This page override is authoritative for the application shell. Conductor is a desktop-class developer
+workspace, not a marketing page, so the generated vibrant/block landing-page guidance in `MASTER.md`
+does not apply here.
+
+## Product character
+
+- Style: graphite orchestration studio - quiet, precise, layered, dense without feeling cramped.
+- Inspiration: native IDE hierarchy and command surfaces, not terminal cosplay or generic admin cards.
+- Depth comes from subtle luminance, borders and inset highlights. Avoid large gradients and glass stacks.
+- Amber identifies Claude/orchestration; cyan identifies Codex/execution; green means verified success.
+
+## Tokens
+
+| Role | Value |
+|---|---|
+| Canvas | `#08090C` |
+| Panel | `#0C0F14` |
+| Raised | `#171C25` |
+| Border | `#1C222C` / `#2D3542` |
+| Text | `#F1F4F8` |
+| Muted | `#9AA5B5` |
+| Claude / accent | `#F4B860` |
+| Codex | `#54D2D9` |
+| Success | `#4FD07A` |
+
+Typography: IBM Plex Sans for product copy and hierarchy; JetBrains Mono only for code, paths,
+shortcuts, telemetry and machine state.
+
+## Interaction contract
+
+- Primary navigation is available through visible controls and `Ctrl/Cmd+P` command palette.
+- Sidebars are collapsible and preferences persist locally.
+- 150-200ms color/opacity transitions; no layout-shifting scale effects.
+- Every live state includes text or icon in addition to color.
+- Minimum 44px touch targets at mobile breakpoints and visible keyboard focus everywhere.
+- Reduced-motion preference disables non-essential transitions and pulse animations.

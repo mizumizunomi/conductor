@@ -209,6 +209,18 @@ export default function WorkspaceConsole({ run, cwd }) {
   useEffect(() => () => verificationSubscription.current?.(), []);
 
   useEffect(() => {
+    const views = { Digit1: "activity", Digit2: "changes", Digit3: "files", Digit4: "checks" };
+    const onKeyDown = (event) => {
+      if (!event.altKey || !views[event.code]) return;
+      event.preventDefault();
+      setMode(views[event.code]);
+      setListQuery("");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
     if (!workspaceRunning) return undefined;
     const timer = window.setInterval(refreshWorkspace, 1600);
     return () => window.clearInterval(timer);
@@ -325,9 +337,13 @@ export default function WorkspaceConsole({ run, cwd }) {
           <strong>Workspace Console</strong>
           <span className="workspace-path" title={effectiveCwd || "Workbench root"}>{effectiveCwd || "Workbench root"}</span>
         </div>
-        <button className="icon-btn console-refresh" onClick={refreshWorkspace} disabled={refreshing} aria-label="Обновить workspace">
-          <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="M20 7v5h-5M4 17v-5h5" /><path d="M18 12a6 6 0 0 0-10-4L4 12m2 0a6 6 0 0 0 10 4l4-4" /></svg>
-        </button>
+        <div className="workspace-head-actions">
+          <span className="console-stat">{activity.length} events</span>
+          <span className="console-stat">{changes.length} changes</span>
+          <button className="icon-btn console-refresh" onClick={refreshWorkspace} disabled={refreshing} aria-label="Обновить workspace">
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="M20 7v5h-5M4 17v-5h5" /><path d="M18 12a6 6 0 0 0-10-4L4 12m2 0a6 6 0 0 0 10 4l4-4" /></svg>
+          </button>
+        </div>
       </div>
 
       <div className="agent-lanes" aria-label="Агенты текущего run">
@@ -352,8 +368,8 @@ export default function WorkspaceConsole({ run, cwd }) {
               ["changes", "Changes", changes.length],
               ["files", "Files", tree.length],
               ["checks", "Checks", checks.length],
-            ].map(([id, label, count]) => (
-              <button key={id} role="tab" aria-selected={mode === id} className={mode === id ? "active" : ""} onClick={() => { setMode(id); setListQuery(""); }}>
+            ].map(([id, label, count], index) => (
+              <button key={id} role="tab" aria-selected={mode === id} className={mode === id ? "active" : ""} title={`Alt+${index + 1}`} onClick={() => { setMode(id); setListQuery(""); }}>
                 {label}<span>{count}</span>
               </button>
             ))}
@@ -488,7 +504,7 @@ export default function WorkspaceConsole({ run, cwd }) {
             <div ref={viewerEnd} />
           </div>
           {viewer.truncated && <div className="viewer-warning">Diff обрезан для производительности.</div>}
-          {error && <div className="viewer-warning error">{error}</div>}
+          {error && <div className="viewer-warning error" role="alert">{error}</div>}
         </div>
       </div>
     </section>

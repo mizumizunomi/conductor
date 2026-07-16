@@ -79,6 +79,18 @@ accepts the discovered id rather than argv; the id is rediscovered before every 
 from smuggling arbitrary command text. Verification uses the normal job queue, persistence, cancellation,
 per-workspace writer lock and process-tree timeout. Its stdout is visible in the Checks terminal.
 
+### Product shell
+
+The React shell keeps the execution data model unchanged but separates navigation concerns: threads on
+the left, Chat/Workspace in the center, and a tabbed Run/Agents/System Inspector on the right. Both side
+panes collapse without unmounting active job subscriptions; their preferences stay browser-local. The
+command palette indexes local actions, loaded threads and the agent registry - it performs existing UI
+actions and never adds a generic command-execution path.
+
+`CommandPalette.jsx` owns keyboard search/navigation, `InspectorPanel.jsx` presents derived run state,
+and `commandPaletteState.js` keeps search/index bounds testable without a browser renderer. Provider events,
+SSE ownership and write permissions remain in their existing layers.
+
 ## Cancellation
 
 `POST /api/runs/{id}/cancel` sets a thread-safe event shared by the queue, job, engine wrapper, and subprocess runner. A queued run becomes terminal immediately. A running run kills the CLI process tree and ends as `cancelled`; SSE treats it as a terminal state.

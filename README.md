@@ -17,6 +17,8 @@ Conductor is Roman's local control plane for Claude and Codex. One chat can run 
   historical run inspection.
 - Project-defined pytest/npm test/build/lint checks can be started from the Workspace Console with
   live output and cancellation. The browser can only select commands discovered by the backend.
+- Desktop product shell with collapsible thread/inspector panes, persisted layout preferences,
+  a searchable command palette, quick-start task presets and a tabbed Run/Agents/System inspector.
 - Portable JSON backup of conversations, runs, agent definitions, and agent memory.
 - SQLite history with 90-day run retention. Legacy unthreaded runs are migrated into a visible imported thread.
 
@@ -96,5 +98,9 @@ text search and line-numbered code viewer; a search result opens the source at t
 streams their terminal output and supports cancellation. Click any historical assistant message to
 reopen that run's activity. Use `Ctrl/Cmd+J` to toggle Chat/Workspace and `Ctrl/Cmd+K` to focus the
 composer.
+
+Use `Ctrl/Cmd+P` for the command palette (actions, threads and agents), `Ctrl/Cmd+B` to toggle the
+thread sidebar, `Ctrl/Cmd+\\` to toggle Inspector, and `Alt+1..4` to switch Workspace tabs. The
+composer grows with the prompt and both side-panel preferences persist in local storage.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for data flow and recovery details, and [PLAN.md](PLAN.md) for project history.
