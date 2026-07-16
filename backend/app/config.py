@@ -9,6 +9,7 @@ All facts here were verified live against the installed CLIs (see PLAN.md §2/§
 """
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
@@ -142,7 +143,9 @@ def list_workspaces() -> list[dict]:
 # Where uploaded attachments (images/files, Phase 11) are stored before being
 # handed to an engine. Under the project so a queued run can still find them
 # after the request that uploaded them returns; gitignored as runtime state.
-UPLOAD_DIR = PROJECT_ROOT / "backend" / "uploads"
+UPLOAD_DIR = Path(
+    os.environ.get("CONDUCTOR_UPLOAD_DIR", PROJECT_ROOT / "backend" / "uploads")
+).resolve()
 
 # Cap upload size — a personal tool has no reason to accept huge files, and an
 # unbounded upload is a trivial way to fill the disk.
@@ -151,13 +154,16 @@ MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB
 # ---- Local durable state -----------------------------------------------------
 # Run history (logs/steps/results) survives backend restarts. Not job-search —
 # this is Conductor's own orchestration history.
-HISTORY_DB = PROJECT_ROOT / "backend" / "conductor.db"
+HISTORY_DB = Path(
+    os.environ.get("CONDUCTOR_DB_PATH", PROJECT_ROOT / "backend" / "conductor.db")
+).resolve()
 
 # How long a finished run's full transcript stays in conductor.db before
 # startup prunes it (Phase 7). Personal single-user tool, so this is a simple
 # ceiling rather than a real retention policy: 90 days comfortably outlives
 # "what did I ask it last week" without letting the DB grow unbounded.
 HISTORY_RETENTION_DAYS = 90
+UPLOAD_RETENTION_DAYS = 30
 
 # ---- Models (Sonnet <-> Opus only; NO Haiku, per Roman) ----------------------
 CLAUDE_MODELS = {
@@ -165,6 +171,7 @@ CLAUDE_MODELS = {
     "opus": "claude-opus-4-8",
 }
 CLAUDE_DEFAULT_MODEL = "sonnet"
+CLAUDE_PERMISSION_MODES = ["plan", "default", "dontAsk", "acceptEdits", "auto"]
 
 CODEX_DEFAULT_MODEL = "gpt-5.6-sol"
 
@@ -173,6 +180,18 @@ CODEX_DEFAULT_MODEL = "gpt-5.6-sol"
 # workspace-write per call. danger-full-access is never a default here.
 CODEX_SANDBOX_MODES = ["read-only", "workspace-write", "danger-full-access"]
 CODEX_SANDBOX_DEFAULT = "read-only"
+
+
+def restrict_sandbox(agent_max: str | None, run_grant: str | None) -> str:
+    """Return the least-privileged sandbox allowed by both agent and run.
+
+    Agent definitions declare the maximum they may need. A concrete run must
+    grant writes explicitly and can always downscope that maximum.
+    """
+    rank = {mode: index for index, mode in enumerate(CODEX_SANDBOX_MODES)}
+    agent = agent_max if agent_max in rank else CODEX_SANDBOX_DEFAULT
+    grant = run_grant if run_grant in rank else CODEX_SANDBOX_DEFAULT
+    return min((agent, grant), key=rank.__getitem__)
 
 # ---- Load / effort mapping ---------------------------------------------------
 # "Load dial" Low -> Ultracode == reasoning EFFORT depth (NOT model choice).

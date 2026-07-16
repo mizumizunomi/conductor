@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from typing import Optional
 
 from . import config
@@ -35,6 +36,7 @@ async def run_codex(
     sandbox: str = "read-only",          # read-only | workspace-write | danger-full-access
     timeout_sec: int = 1200,
     visible_console: bool = False,
+    cancel_event: Optional[threading.Event] = None,
 ) -> dict:
     """Run `codex exec --json` and return a normalized result dict.
 
@@ -109,6 +111,7 @@ async def run_codex(
         timeout_sec,
         prompt,
         visible_console,
+        cancel_event,
     )
 
     full_text = "\n".join(agent_messages).strip()

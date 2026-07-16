@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from typing import Optional
 
 from . import config
@@ -28,12 +29,14 @@ async def run_claude(
     permission_mode: str = "acceptEdits",
     skip_permissions: bool = False,
     allowed_tools: Optional[list[str]] = None,
+    disallowed_tools: Optional[list[str]] = None,
     add_dirs: Optional[list[str]] = None,
     append_system_prompt: Optional[str] = None,
     max_budget_usd: Optional[float] = None,
     cwd: Optional[str] = None,
     timeout_sec: int = 1200,
     visible_console: bool = False,
+    cancel_event: Optional[threading.Event] = None,
 ) -> dict:
     """Run `claude -p` and return the parsed final ``result`` event as a dict.
 
@@ -66,6 +69,8 @@ async def run_claude(
         args += ["--add-dir", d]
     if allowed_tools:
         args += ["--allowedTools", " ".join(allowed_tools)]
+    if disallowed_tools:
+        args += ["--disallowedTools", " ".join(disallowed_tools)]
     if append_system_prompt:
         # claude.CMD is an npm batch-file shim, so Windows must launch it via
         # `cmd.exe /c` regardless of shell=False — and cmd's argv parser has no
@@ -100,6 +105,7 @@ async def run_claude(
         timeout_sec,
         prompt,
         visible_console,
+        cancel_event,
     )
 
     if not final_result:

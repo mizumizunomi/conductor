@@ -26,7 +26,10 @@ from . import atomicio, config
 
 # Fields we surface to the UI. Everything else in the frontmatter is kept under
 # `extra` so nothing is silently dropped.
-_KNOWN = {"name", "description", "model", "permissionmode", "effort", "maxturns", "engine", "sandbox"}
+_KNOWN = {
+    "name", "description", "model", "permissionmode", "effort", "maxturns",
+    "engine", "sandbox", "tools", "disallowedtools",
+}
 
 # An agent id becomes a filename, so it must not be able to escape the agents
 # dir or collide with shell/OS oddities. Lowercase kebab only.
@@ -89,6 +92,14 @@ def _body_of(text: str) -> str:
     return text[end + 4 :].lstrip("\n").strip()
 
 
+def _as_list(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    if not value:
+        return []
+    return [item.strip() for item in str(value).split(",") if item.strip()]
+
+
 def _read_dir(directory: Path, engine: str, *, editable: bool) -> list[dict]:
     if not directory.exists():
         return []
@@ -120,6 +131,10 @@ def _read_dir(directory: Path, engine: str, *, editable: bool) -> list[dict]:
                 "model": known.get("model", ""),
                 "effort": known.get("effort", ""),
                 "permission_mode": known.get("permissionMode", known.get("permissionmode", "")),
+                "tools": _as_list(known.get("tools")),
+                "disallowed_tools": _as_list(
+                    known.get("disallowedTools", known.get("disallowedtools"))
+                ),
                 # Codex-only: file-write policy this agent runs under. Empty means
                 # "use the caller's default" (read-only). A codex EXECUTOR sets
                 # this to workspace-write so the orchestrator can delegate real
@@ -178,6 +193,8 @@ def save_agent(
     effort: str = "",
     permission_mode: str = "",
     sandbox: str = "",
+    tools: list[str] | None = None,
+    disallowed_tools: list[str] | None = None,
 ) -> dict:
     """Create or overwrite an agent in Conductor's OWN agents dir.
 
@@ -198,6 +215,8 @@ def save_agent(
             raise AgentError(f"unknown sandbox mode: {sandbox}")
         if engine != "codex":
             raise AgentError("sandbox applies only to codex agents")
+    if permission_mode and permission_mode not in config.CLAUDE_PERMISSION_MODES:
+        raise AgentError(f"unknown Claude permission mode: {permission_mode}")
 
     directory = config.OWN_AGENTS_DIR
     path = (directory / f"{agent_id}.md").resolve()
@@ -218,6 +237,10 @@ def save_agent(
         fm_lines.append(f"effort: {effort}")
     if permission_mode:
         fm_lines.append(f"permissionMode: {permission_mode}")
+    if tools:
+        fm_lines.append(f"tools: [{', '.join(tools)}]")
+    if disallowed_tools:
+        fm_lines.append(f"disallowedTools: {', '.join(disallowed_tools)}")
     if sandbox:
         fm_lines.append(f"sandbox: {sandbox}")
     fm_lines.append("---")

@@ -1,0 +1,197 @@
+import asyncio
+import json
+import sqlite3
+import sys
+import threading
+
+import pytest
+
+from app import agents, claude_runner, config, history, jobs, orchestrator, procio
+
+
+@pytest.fixture(autouse=True)
+def clean_runtime():
+    if config.HISTORY_DB.exists():
+        config.HISTORY_DB.unlink()
+    history.init_db()
+    jobs.JOBS.clear()
+    jobs.init_id_counter()
+    yield
+    jobs.JOBS.clear()
+
+
+def _insert_run(
+    run_id="1", *, conversation_id=None, prompt="hello", reply="world", status="done"
+):
+    now = 1000.0 + int(run_id)
+    conn = sqlite3.connect(config.HISTORY_DB)
+    try:
+        conn.execute(
+            "INSERT INTO jobs "
+            "(id,type,params,status,logs,steps,counts,result,error,created_at,started_at,finished_at,conversation_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                run_id,
+                "chat",
+                json.dumps({"prompt": prompt, "conversation_id": conversation_id}),
+                status,
+                "[]",
+                "[]",
+                "{}",
+                json.dumps({"result": reply, "full_text": reply}),
+                None,
+                now,
+                now,
+                now + 1,
+                conversation_id,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_legacy_runs_become_visible_conversation():
+    _insert_run()
+    assert history.import_legacy_runs() == 1
+    conversations = history.list_conversations()
+    assert conversations[0]["id"] == "legacy-import"
+    assert conversations[0]["runs"] == 1
+    assert history.conversation_runs("legacy-import")[0]["params"]["prompt"] == "hello"
+
+
+def test_thread_context_contains_prior_exchange():
+    history.create_conversation("thread", "Thread", 1000.0)
+    _insert_run(conversation_id="thread", prompt="remember 4242", reply="remembered")
+    context = jobs._thread_context("thread", "999")
+    assert "remember 4242" in context
+    assert "remembered" in context
+
+
+def test_conversation_archive_restore_and_pin():
+    history.create_conversation("first", "First", 1000.0)
+    history.create_conversation("second", "Second", 2000.0)
+    assert history.pin_conversation("first", True) is True
+    active = history.list_conversations()
+    assert [item["id"] for item in active] == ["first", "second"]
+    assert active[0]["pinned"] is True
+
+    assert history.archive_conversation("first") is True
+    assert [item["id"] for item in history.list_conversations()] == ["second"]
+    archived = history.list_conversations(archived=True)
+    assert archived[0]["id"] == "first"
+    assert archived[0]["pinned"] is False
+
+    assert history.restore_conversation("first") is True
+    assert {item["id"] for item in history.list_conversations()} == {"first", "second"}
+
+
+def test_run_sandbox_can_only_reduce_agent_capability():
+    assert config.restrict_sandbox("workspace-write", None) == "read-only"
+    assert config.restrict_sandbox("workspace-write", "read-only") == "read-only"
+    assert config.restrict_sandbox("workspace-write", "workspace-write") == "workspace-write"
+    assert config.restrict_sandbox("read-only", "workspace-write") == "read-only"
+
+
+def test_job_aggregates_usage_across_model_calls():
+    job = jobs.Job("chat", {})
+    job.add_usage({"usage": {"input_tokens": 10, "output_tokens": 2}}, "codex")
+    job.add_usage({"input_tokens": 3, "output_tokens": 4, "total_cost_usd": 0.25}, "claude")
+    assert job.counts["input_tokens"] == 13
+    assert job.counts["output_tokens"] == 6
+    assert job.counts["total_cost_usd"] == 0.25
+    assert job.counts["model_calls"] == 2
+    assert job.counts["codex_calls"] == 1
+    assert job.counts["claude_calls"] == 1
+
+
+def test_artifact_delta_reports_only_files_changed_during_run():
+    before = {"root": "repo", "files": {"already.txt": "old", "same.txt": "same"}}
+    after = {
+        "root": "repo",
+        "files": {"already.txt": "new", "same.txt": "same", "created.txt": "hash"},
+    }
+    assert jobs._git_artifact_delta(before, after) == {
+        "workspace": "repo",
+        "changed_files": ["already.txt", "created.txt"],
+    }
+
+
+def test_auto_orchestrator_receives_thread_context_and_records_planner_usage(monkeypatch):
+    history.create_conversation("thread", "Thread", 1000.0)
+    _insert_run(conversation_id="thread", prompt="my code is 4242", reply="noted")
+    captured = {}
+
+    async def fake_plan(task, roster, **kwargs):
+        captured["task"] = task
+        return {
+            "direct": True,
+            "answer": "4242",
+            "reasoning": "context",
+            "steps": [],
+            "usage": {"input_tokens": 7, "output_tokens": 1},
+        }
+
+    monkeypatch.setattr(orchestrator, "plan", fake_plan)
+    monkeypatch.setattr(agents, "list_agents", lambda: [])
+    jobs.init_id_counter()
+    job = jobs.Job(
+        "orchestrate",
+        {"prompt": "what is my code?", "conversation_id": "thread", "engine": "claude"},
+    )
+    result = asyncio.run(jobs._run_orchestrate(job))
+    assert "my code is 4242" in captured["task"]
+    assert result["result"] == "4242"
+    assert job.counts["input_tokens"] == 7
+    assert job.counts["model_calls"] == 1
+
+
+def test_queued_run_can_be_cancelled():
+    job = jobs.Job("chat", {})
+    jobs.JOBS[job.id] = job
+    assert jobs.cancel_run(job.id) is True
+    assert job.status == "cancelled"
+    assert job.cancel_event.is_set()
+    assert jobs.cancel_run(job.id) is False
+
+
+def test_process_cancellation_kills_child(tmp_path):
+    event = threading.Event()
+    timer = threading.Timer(0.2, event.set)
+    timer.start()
+    try:
+        with pytest.raises(procio.ProcessCancelled):
+            procio.popen_stream(
+                [sys.executable, "-c", "import time; time.sleep(20)"],
+                str(tmp_path),
+                None,
+                30,
+                cancel_event=event,
+            )
+    finally:
+        timer.cancel()
+
+
+def test_claude_agent_tool_policy_reaches_cli(monkeypatch):
+    captured = {}
+
+    def fake_popen(args, *rest):
+        captured["args"] = args
+        line_handler = rest[1]
+        line_handler(json.dumps({"type": "result", "result": "ok", "is_error": False}))
+        return 0, []
+
+    monkeypatch.setattr(claude_runner, "popen_stream", fake_popen)
+    result = asyncio.run(
+        claude_runner.run_claude(
+            "test",
+            permission_mode="plan",
+            allowed_tools=["Read", "Grep"],
+            disallowed_tools=["Write", "Edit", "Bash"],
+        )
+    )
+    assert result["result"] == "ok"
+    args = captured["args"]
+    assert args[args.index("--permission-mode") + 1] == "plan"
+    assert args[args.index("--allowedTools") + 1] == "Read Grep"
+    assert args[args.index("--disallowedTools") + 1] == "Write Edit Bash"

@@ -20,6 +20,9 @@ const EMPTY = {
   model: "sonnet",
   effort: "high",
   sandbox: "", // codex only: "" (read-only) | workspace-write | danger-full-access
+  permission_mode: "plan",
+  tools: [],
+  disallowed_tools: [],
 };
 
 export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
@@ -31,7 +34,9 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
   const isEdit = Boolean(agent);
 
   useEffect(() => {
-    setForm(agent ? { ...EMPTY, ...agent } : EMPTY);
+    const next = agent ? { ...EMPTY, ...agent } : { ...EMPTY };
+    if (next.engine === "claude" && !next.permission_mode) next.permission_mode = "plan";
+    setForm(next);
     setError(null);
   }, [agent]);
 
@@ -141,13 +146,46 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
               real file-writing to this agent. */}
           {form.engine === "codex" && (
             <label className="field">
-              <span>Доступ к файлам (Codex)</span>
+              <span>Максимальный доступ агента (Codex)</span>
               <select value={form.sandbox} onChange={(e) => set("sandbox", e.target.value)}>
                 <option value="">только чтение (read-only)</option>
                 <option value="workspace-write">запись в рабочей папке (workspace-write)</option>
                 <option value="danger-full-access">полный доступ (danger-full-access)</option>
               </select>
             </label>
+          )}
+
+          {form.engine === "claude" && (
+            <>
+              <label className="field">
+                <span>Permission mode</span>
+                <select value={form.permission_mode || "plan"} onChange={(e) => set("permission_mode", e.target.value)}>
+                  <option value="plan">plan (read-only)</option>
+                  <option value="default">default</option>
+                  <option value="dontAsk">dontAsk</option>
+                  <option value="acceptEdits">acceptEdits</option>
+                  <option value="auto">auto</option>
+                </select>
+              </label>
+              <div className="field-row">
+                <label className="field">
+                  <span>Allowed tools</span>
+                  <input
+                    value={(form.tools || []).join(", ")}
+                    onChange={(e) => set("tools", e.target.value.split(",").map((v) => v.trim()).filter(Boolean))}
+                    placeholder="Read, Glob, Grep"
+                  />
+                </label>
+                <label className="field">
+                  <span>Disallowed tools</span>
+                  <input
+                    value={(form.disallowed_tools || []).join(", ")}
+                    onChange={(e) => set("disallowed_tools", e.target.value.split(",").map((v) => v.trim()).filter(Boolean))}
+                    placeholder="Write, Edit, Bash"
+                  />
+                </label>
+              </div>
+            </>
           )}
 
           <label className="field">

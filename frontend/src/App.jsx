@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "./api.js";
 import AgentForm from "./AgentForm.jsx";
 import Markdown from "./Markdown.jsx";
+import { isRunning, runsToMessages, sumCounts } from "./runState.js";
 
 // UI labels for the load dial. The backend owns the real level list
 // (/api/capabilities) and the per-engine effort translation; this map only
@@ -19,52 +20,6 @@ function speedAvailable(engine, model) {
   return model === "opus";
 }
 
-// Fold one or more runs' `counts` (numeric fields only — tokens, cost) into a
-// running total. Non-numeric values (there are none today, but a future count
-// might not be) are ignored rather than crashing the sum.
-function sumCounts(base, countsList) {
-  const total = { ...base };
-  for (const counts of countsList) {
-    for (const [k, v] of Object.entries(counts ?? {})) {
-      if (typeof v === "number") total[k] = (total[k] ?? 0) + v;
-    }
-  }
-  return total;
-}
-
-// Turn a list of finished runs (oldest-first) into chat message objects —
-// user/agent pairs with metadata. Shared by session boot and thread switching.
-function runsToMessages(runs) {
-  return runs
-    .filter((r) => r.status === "done" || r.status === "error")
-    .flatMap((r) => {
-      const promptText = r.params?.prompt;
-      if (!promptText) return [];
-      const engineLabel = r.params?.engine || "agent";
-      const replyText =
-        r.result?.full_text || r.result?.result || r.error || "(пустой ответ)";
-      const secs = r.finished_at && r.started_at ? r.finished_at - r.started_at : null;
-      const c = r.counts || {};
-      return [
-        { role: "user", text: promptText },
-        {
-          role: r.status === "error" ? "error" : engineLabel,
-          text: r.status === "error" ? r.error || replyText : replyText,
-          meta:
-            r.status === "error"
-              ? null
-              : {
-                  secs,
-                  engine: engineLabel,
-                  inTok: c.input_tokens,
-                  outTok: c.output_tokens,
-                  cost: c.total_cost_usd ?? c.cost_usd,
-                },
-        },
-      ];
-    });
-}
-
 export default function App() {
   const [health, setHealth] = useState(null);
   const [caps, setCaps] = useState(null);
@@ -78,21 +33,30 @@ export default function App() {
   const [loadIdx, setLoadIdx] = useState(2); // default "high"
   const [speed, setSpeed] = useState("standard");
   const [visibleConsole, setVisibleConsole] = useState(true);
-
-  const [run, setRun] = useState(null); // live snapshot of the active run
-  const [busy, setBusy] = useState(false);
+  const [sandbox, setSandbox] = useState("read-only");
+  const [advanced, setAdvanced] = useState(false);
+  const [runsByConv, setRunsByConv] = useState({});
+  const [submitting, setSubmitting] = useState(false);
   // Running total across the session (not just the current run) — cost/tokens
   // accumulate additively across runs, so a sum here reads as "session so far".
   const [sessionCounts, setSessionCounts] = useState({});
 
   const [agentId, setAgentId] = useState(""); // "" = no agent, raw prompt
   const [editing, setEditing] = useState(null); // agent being edited, or {} for new
+  const [memoryAgent, setMemoryAgent] = useState(null);
+  const [memoryNote, setMemoryNote] = useState("");
+  const [memoryBusy, setMemoryBusy] = useState(false);
+  const [memoryError, setMemoryError] = useState(null);
   const [workspaces, setWorkspaces] = useState([]);
   const [cwd, setCwd] = useState(""); // "" = default (Workbench root)
   const [attachments, setAttachments] = useState([]); // [{path, name, is_image}]
   const fileInput = useRef(null);
   const [mcpServers, setMcpServers] = useState([]);
   const [conversations, setConversations] = useState([]);
+  const [archivedConversations, setArchivedConversations] = useState([]);
+  const [conversationQuery, setConversationQuery] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
+  const [mobilePane, setMobilePane] = useState(null);
   const [activeConv, setActiveConv] = useState(null); // conversation id, or null
   // Whether Roman actually touched the engine/model dials. With an agent
   // selected we send them ONLY if he did — otherwise the backend must be free
@@ -101,11 +65,19 @@ export default function App() {
   const [dialsOverridden, setDialsOverridden] = useState(false);
 
   const messagesEnd = useRef(null);
-  const unsubscribe = useRef(null);
+  const subscriptions = useRef(new Map());
+  const activeConvRef = useRef(null);
   const promptRef = useRef(null);
 
   const loadLevels = caps?.load_levels ?? ["low", "medium", "high", "ultracode"];
   const load = loadLevels[loadIdx] ?? "high";
+  const run = activeConv ? runsByConv[activeConv] : null;
+  const busy = submitting || isRunning(run);
+  const anyBusy = Object.values(runsByConv).some(isRunning);
+
+  useEffect(() => {
+    activeConvRef.current = activeConv;
+  }, [activeConv]);
 
   // ---- hotkeys: Ctrl/Cmd+K focuses the composer, Escape closes the agent form ----
   useEffect(() => {
@@ -113,13 +85,15 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         promptRef.current?.focus();
-      } else if (e.key === "Escape" && editing) {
+      } else if (e.key === "Escape") {
         setEditing(null);
+        setMemoryAgent(null);
+        setMobilePane(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [editing]);
+  }, []);
 
   // ---- global paste: drop a clipboard image anywhere on the page ----
   // The textarea's onPaste covers pasting while typing; this covers pasting a
@@ -148,13 +122,14 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [h, c, a, w, mcp, convs] = await Promise.all([
+        const [h, c, a, w, mcp, convs, archived] = await Promise.all([
           api.getHealth(),
           api.getCapabilities(),
           api.listAgents(),
           api.getWorkspaces().catch(() => ({ workspaces: [] })),
           api.getMcpServers().catch(() => ({ servers: [] })),
           api.listConversations().catch(() => ({ conversations: [] })),
+          api.listConversations(true).catch(() => ({ conversations: [] })),
         ]);
         setHealth(h);
         setCaps(c);
@@ -162,6 +137,7 @@ export default function App() {
         setWorkspaces(w.workspaces ?? []);
         setMcpServers(mcp.servers ?? []);
         setConversations(convs.conversations ?? []);
+        setArchivedConversations(archived.conversations ?? []);
         const idx = (c.load_levels ?? []).indexOf(c.load_default);
         if (idx >= 0) setLoadIdx(idx);
 
@@ -177,7 +153,13 @@ export default function App() {
   }, []);
 
   // Close any open SSE stream when the app unmounts.
-  useEffect(() => () => unsubscribe.current?.(), []);
+  useEffect(
+    () => () => {
+      for (const unsubscribe of subscriptions.current.values()) unsubscribe();
+      subscriptions.current.clear();
+    },
+    []
+  );
 
   useEffect(() => {
     messagesEnd.current?.scrollIntoView({ behavior: "smooth" });
@@ -216,8 +198,12 @@ export default function App() {
   // ---- conversations (threads) ----
   const refreshConversations = async () => {
     try {
-      const { conversations } = await api.listConversations();
-      setConversations(conversations ?? []);
+      const [active, archived] = await Promise.all([
+        api.listConversations(),
+        api.listConversations(true),
+      ]);
+      setConversations(active.conversations ?? []);
+      setArchivedConversations(archived.conversations ?? []);
     } catch {
       /* non-fatal */
     }
@@ -225,7 +211,9 @@ export default function App() {
 
   // Open a thread: load its transcript into the chat and make it active.
   const openConversation = async (id) => {
+    setMobilePane(null);
     setActiveConv(id);
+    activeConvRef.current = id;
     try {
       const { runs } = await api.getConversation(id);
       setMessages(runsToMessages(runs));
@@ -239,23 +227,56 @@ export default function App() {
   // never used doesn't litter the list — the id is held locally until the first
   // message, then the thread row is created.
   const newConversation = async () => {
+    setMobilePane(null);
     setActiveConv(null);
+    activeConvRef.current = null;
     setMessages([]);
     setSessionCounts({});
     setPrompt("");
   };
 
-  const deleteConv = async (id, e) => {
+  const archiveConv = async (id, e) => {
     e?.stopPropagation();
+    if (!window.confirm("Убрать беседу в архив? История останется доступна.")) return;
+    const activeRun = runsByConv[id];
+    if (["queued", "running"].includes(activeRun?.status)) {
+      await api.cancelRun(activeRun.id).catch(() => {});
+    }
     try {
-      await api.deleteConversation(id);
+      await api.archiveConversation(id);
     } catch {
       /* non-fatal */
     }
     if (activeConv === id) {
       setActiveConv(null);
+      activeConvRef.current = null;
       setMessages([]);
     }
+    setRunsByConv((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    refreshConversations();
+  };
+
+  const restoreConv = async (id, e) => {
+    e?.stopPropagation();
+    await api.restoreConversation(id);
+    await refreshConversations();
+  };
+
+  const togglePin = async (conversation, e) => {
+    e?.stopPropagation();
+    await api.pinConversation(conversation.id, !conversation.pinned);
+    await refreshConversations();
+  };
+
+  const renameConv = async (conversation, e) => {
+    e?.stopPropagation();
+    const title = window.prompt("Название беседы", conversation.title || "");
+    if (!title?.trim()) return;
+    await api.renameConversation(conversation.id, title.trim());
     refreshConversations();
   };
 
@@ -306,14 +327,65 @@ export default function App() {
     if (agentId === id) setAgentId("");
   };
 
+  const openAgentMemory = async (agent, e) => {
+    e?.stopPropagation();
+    setMemoryError(null);
+    setMemoryNote("");
+    setMemoryAgent({ ...agent, memory: "", loading: true });
+    try {
+      const result = await api.getAgentMemory(agent.id);
+      setMemoryAgent({ ...agent, memory: result.memory || "", loading: false });
+    } catch (err) {
+      setMemoryAgent({ ...agent, memory: "", loading: false });
+      setMemoryError(err.message);
+    }
+  };
+
+  const appendAgentMemory = async () => {
+    const note = memoryNote.trim();
+    if (!memoryAgent || !note) return;
+    setMemoryBusy(true);
+    setMemoryError(null);
+    try {
+      const result = await api.addAgentMemory(memoryAgent.id, note);
+      setMemoryAgent((current) => ({ ...current, memory: result.memory || "" }));
+      setMemoryNote("");
+    } catch (err) {
+      setMemoryError(err.message);
+    } finally {
+      setMemoryBusy(false);
+    }
+  };
+
+  const clearCurrentAgentMemory = async () => {
+    if (!memoryAgent || !window.confirm("Очистить память этого агента?")) return;
+    setMemoryBusy(true);
+    setMemoryError(null);
+    try {
+      await api.clearAgentMemory(memoryAgent.id);
+      setMemoryAgent((current) => ({ ...current, memory: "" }));
+    } catch (err) {
+      setMemoryError(err.message);
+    } finally {
+      setMemoryBusy(false);
+    }
+  };
+
+  const exportBackup = async () => {
+    try {
+      await api.downloadBackup();
+    } catch (err) {
+      setMessages((current) => [...current, { role: "error", text: `backup: ${err.message}` }]);
+    }
+  };
+
   const send = useCallback(async () => {
     const text = prompt.trim();
     if (!text || busy) return;
 
     setMessages((m) => [...m, { role: "user", text }]);
     setPrompt("");
-    setBusy(true);
-    setRun(null);
+    setSubmitting(true);
 
     try {
       // Ensure the message lands in a thread: create one lazily on the first
@@ -323,6 +395,7 @@ export default function App() {
         const conv = await api.createConversation();
         convId = conv.id;
         setActiveConv(convId);
+        activeConvRef.current = convId;
       }
 
       // Smart auto mode: with NO agent picked and Claude as the engine, route
@@ -346,14 +419,17 @@ export default function App() {
         visible_console: visibleConsole,
         cwd: cwd || undefined,
         images: attachments.length ? attachments.map((a) => a.path) : undefined,
+        sandbox,
         conversation_id: convId,
       });
       setAttachments([]); // consumed by this turn
+      setRunsByConv((current) => ({ ...current, [convId]: job }));
+      setSubmitting(false);
 
-      unsubscribe.current?.();
-      unsubscribe.current = api.streamRun(
+      subscriptions.current.get(convId)?.();
+      const unsubscribe = api.streamRun(
         job.id,
-        (snap) => setRun(snap),
+        (snap) => setRunsByConv((current) => ({ ...current, [convId]: snap })),
         (snap) => {
           const reply =
             snap.result?.full_text || snap.result?.result || snap.error || "(пустой ответ)";
@@ -362,34 +438,42 @@ export default function App() {
               ? snap.finished_at - snap.started_at
               : null;
           const c = snap.counts || {};
-          setMessages((m) => [
-            ...m,
-            {
-              role: snap.status === "error" ? "error" : engine,
-              text: snap.status === "error" ? snap.error || reply : reply,
-              meta:
-                snap.status === "error"
-                  ? null
-                  : {
-                      secs,
-                      inTok: c.input_tokens,
-                      outTok: c.output_tokens,
-                      cost: c.total_cost_usd ?? c.cost_usd,
-                    },
-            },
-          ]);
-          setSessionCounts((prev) => sumCounts(prev, [snap.counts]));
-          setBusy(false);
+          if (activeConvRef.current === convId) {
+            setMessages((m) => [
+              ...m,
+              {
+                role: snap.status === "done" ? engine : "error",
+                text: snap.status === "done" ? reply : snap.error || reply,
+                meta:
+                  snap.status !== "done"
+                    ? null
+                    : {
+                        secs,
+                        inTok: c.input_tokens,
+                        outTok: c.output_tokens,
+                        cost: c.total_cost_usd ?? c.cost_usd,
+                      },
+              },
+            ]);
+            setSessionCounts((prev) => sumCounts(prev, [snap.counts]));
+          }
+          subscriptions.current.delete(convId);
           // Refresh the thread list so the just-used thread rises to the top and
           // shows its (possibly newly set) title.
           refreshConversations();
         }
       );
+      subscriptions.current.set(convId, unsubscribe);
     } catch (err) {
       setMessages((m) => [...m, { role: "error", text: err.message }]);
-      setBusy(false);
+      setSubmitting(false);
     }
-  }, [prompt, busy, engine, model, load, speed, visibleConsole, agentId, dialsOverridden, cwd, attachments, activeConv]);
+  }, [prompt, busy, engine, model, load, speed, visibleConsole, agentId, dialsOverridden, cwd, attachments, activeConv, sandbox]);
+
+  const cancelActiveRun = async () => {
+    if (!run || !["queued", "running"].includes(run.status)) return;
+    await api.cancelRun(run.id);
+  };
 
   const onKeyDown = (e) => {
     // Enter sends; Shift+Enter makes a newline.
@@ -400,36 +484,102 @@ export default function App() {
   };
 
   const canFast = speedAvailable(engine, model);
-  const statusDot = bootError ? "err" : busy ? "run" : health?.ok ? "ok" : "";
+  const statusDot = bootError ? "err" : anyBusy ? "run" : health?.ok ? "ok" : "";
+  const normalizedQuery = conversationQuery.trim().toLocaleLowerCase("ru");
+  const visibleConversations = normalizedQuery
+    ? conversations.filter((c) => (c.title || "").toLocaleLowerCase("ru").includes(normalizedQuery))
+    : conversations;
+  const visibleArchived = normalizedQuery
+    ? archivedConversations.filter((c) => (c.title || "").toLocaleLowerCase("ru").includes(normalizedQuery))
+    : archivedConversations;
+  const runArtifactFiles = Array.from(new Set([
+    ...(run?.result?.artifacts?.changed_files || []),
+    ...(run?.steps || []).flatMap((step) => step.artifacts?.changed_files || []),
+  ]));
 
   return (
     <div className="app">
       {/* ---------------- conversations sidebar ---------------- */}
-      <aside className="sidebar">
+      <aside className={`sidebar ${mobilePane === "chats" ? "mobile-open" : ""}`}>
         <div className="sidebar-head">
           <span className="brand-mark">◆</span>
           <button className="new-chat" onClick={newConversation}>
             + Новый чат
           </button>
         </div>
+        <div className="conv-tools">
+          <input
+            type="search"
+            value={conversationQuery}
+            onChange={(e) => setConversationQuery(e.target.value)}
+            placeholder="Поиск бесед"
+            aria-label="Поиск бесед"
+          />
+        </div>
         <div className="conv-list">
-          {conversations.length === 0 && (
+          {visibleConversations.length === 0 && (
             <div className="conv-empty">Пока нет бесед.</div>
           )}
-          {conversations.map((c) => (
+          {visibleConversations.map((c) => (
             <div
               key={c.id}
               className={`conv-row ${activeConv === c.id ? "active" : ""}`}
               onClick={() => openConversation(c.id)}
               title={c.title}
             >
+              {["queued", "running"].includes(runsByConv[c.id]?.status) && (
+                <span className="dot run" title="Задача выполняется" />
+              )}
               <span className="conv-title">{c.title || "Без названия"}</span>
               <button
-                className="conv-del"
-                onClick={(e) => deleteConv(c.id, e)}
-                title="Удалить беседу"
+                className={`conv-action ${c.pinned ? "is-pinned" : ""}`}
+                onClick={(e) => togglePin(c, e)}
+                title={c.pinned ? "Открепить" : "Закрепить"}
+                aria-label={`${c.pinned ? "Открепить" : "Закрепить"} ${c.title || "беседу"}`}
               >
-                ×
+                <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">
+                  <path d="m14 4 6 6-3 1-4 4-1 4-2-2-5 5-2-2 5-5-2-2 4-1 4-4z" />
+                </svg>
+              </button>
+              <button
+                className="conv-action"
+                onClick={(e) => renameConv(c, e)}
+                title="Переименовать беседу"
+                aria-label={`Переименовать ${c.title || "беседу"}`}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">
+                  <path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10z" /><path d="m14 7 3 3" />
+                </svg>
+              </button>
+              <button
+                className="conv-del"
+                onClick={(e) => archiveConv(c.id, e)}
+                title="Архивировать беседу"
+                aria-label={`Архивировать ${c.title || "беседу"}`}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">
+                  <path d="M4 7h16v13H4zM3 3h18v4H3zM9 11h6" />
+                </svg>
+              </button>
+            </div>
+          ))}
+          {archivedConversations.length > 0 && (
+            <button className="archive-toggle" onClick={() => setShowArchived((v) => !v)}>
+              Архив ({archivedConversations.length}) {showArchived ? "−" : "+"}
+            </button>
+          )}
+          {showArchived && visibleArchived.map((c) => (
+            <div className="conv-row archived" key={c.id}>
+              <span className="conv-title">{c.title || "Без названия"}</span>
+              <button
+                className="conv-action"
+                onClick={(e) => restoreConv(c.id, e)}
+                title="Вернуть из архива"
+                aria-label={`Вернуть ${c.title || "беседу"} из архива`}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">
+                  <path d="M4 7h16v13H4zM3 3h18v4H3zM12 17v-6m0 0-3 3m3-3 3 3" />
+                </svg>
               </button>
             </div>
           ))}
@@ -439,12 +589,32 @@ export default function App() {
       {/* ---------------- chat ---------------- */}
       <div className="chat">
         <div className="header">
+          <button
+            className="mobile-pane-btn chats-btn"
+            onClick={() => setMobilePane("chats")}
+            aria-label="Открыть список бесед"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+          </button>
           <span className={`dot ${statusDot}`} />
           <h1>Conductor</h1>
           <span className="spacer" />
+          <button
+            className="mobile-pane-btn telemetry-btn"
+            onClick={() => setMobilePane("telemetry")}
+            aria-label="Открыть телеметрию"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="M4 19V9m6 10V5m6 14v-7m4 7H2" /></svg>
+          </button>
           {messages.some((m) => m.role === "error") && (
             <button className="ghost-btn" onClick={clearFailed} title="Убрать ошибки из истории">
               очистить ошибки
+            </button>
+          )}
+          {["queued", "running"].includes(run?.status) && (
+            <button className="cancel-btn" onClick={cancelActiveRun} title="Остановить активный прогон">
+              <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><rect x="6" y="6" width="12" height="12" rx="1" /></svg>
+              остановить
             </button>
           )}
           <span className="badge">{engine}</span>
@@ -517,8 +687,15 @@ export default function App() {
             <div className="attachments">
               {attachments.map((a) => (
                 <span className="chip" key={a.path} title={a.path}>
-                  {a.is_image ? "🖼" : "📄"} {a.name}
-                  <button className="chip-x" onClick={() => removeAttachment(a.path)}>
+                  <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">
+                    {a.is_image ? (
+                      <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="m4 16 5-5 4 4 2-2 5 5" /><circle cx="16" cy="9" r="1.5" /></>
+                    ) : (
+                      <><path d="M6 2h9l4 4v16H6z" /><path d="M14 2v5h5" /></>
+                    )}
+                  </svg>
+                  {a.name}
+                  <button className="chip-x" onClick={() => removeAttachment(a.path)} aria-label={`Убрать ${a.name}`}>
                     ×
                   </button>
                 </span>
@@ -551,6 +728,14 @@ export default function App() {
             </div>
 
             <div className="ctrl">
+              <label title="Права этого конкретного прогона">Режим</label>
+              <select value={sandbox} onChange={(e) => setSandbox(e.target.value)}>
+                <option value="read-only">только чтение</option>
+                <option value="workspace-write">разрешить изменения</option>
+              </select>
+            </div>
+
+            <div className="ctrl">
               <label>Файл</label>
               <button
                 className="attach-btn"
@@ -558,7 +743,10 @@ export default function App() {
                 title="Прикрепить картинку/файл (Codex)"
                 disabled={!!bootError}
               >
-                📎 прикрепить
+                <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">
+                  <path d="M8.5 12.5 14 7a3 3 0 0 1 4.2 4.2l-7.1 7.1a5 5 0 0 1-7.1-7.1l7.4-7.4" />
+                </svg>
+                прикрепить
               </button>
               <input
                 ref={fileInput}
@@ -581,33 +769,33 @@ export default function App() {
               </select>
             </div>
 
-            <div className="ctrl">
-              <label>Движок</label>
-              <select value={engine} onChange={(e) => onEngineChange(e.target.value)}>
-                {(caps?.engines ?? ["claude", "codex"]).map((e) => (
-                  <option key={e} value={e}>
-                    {e}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {advanced && (
+              <>
+                <div className="ctrl">
+                  <label>Движок</label>
+                  <select value={engine} onChange={(e) => onEngineChange(e.target.value)}>
+                    {(caps?.engines ?? ["claude", "codex"]).map((e) => (
+                      <option key={e} value={e}>{e}</option>
+                    ))}
+                  </select>
+                </div>
 
-            <div className="ctrl">
-              <label>Модель</label>
-              <select value={model} onChange={(e) => onModelChange(e.target.value)}>
-                {engine === "claude" ? (
-                  Object.keys(caps?.claude_models ?? { sonnet: 1, opus: 1 }).map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))
-                ) : (
-                  <option value={caps?.codex_model ?? "gpt-5.6-sol"}>
-                    {caps?.codex_model ?? "gpt-5.6-sol"}
-                  </option>
-                )}
-              </select>
-            </div>
+                <div className="ctrl">
+                  <label>Модель</label>
+                  <select value={model} onChange={(e) => onModelChange(e.target.value)}>
+                    {engine === "claude" ? (
+                      Object.keys(caps?.claude_models ?? { sonnet: 1, opus: 1 }).map((m) => (
+                        <option key={m} value={m}>{m}</option>
+                      ))
+                    ) : (
+                      <option value={caps?.codex_model ?? "gpt-5.6-sol"}>
+                        {caps?.codex_model ?? "gpt-5.6-sol"}
+                      </option>
+                    )}
+                  </select>
+                </div>
+              </>
+            )}
 
             <div className="ctrl">
               <label>Нагрузка</label>
@@ -625,38 +813,33 @@ export default function App() {
               <span className="load-name">{LOAD_LABEL[load] ?? load}</span>
             </div>
 
-            <div className="ctrl">
-              <label>Скорость</label>
-              <div className="toggle">
-                <button
-                  className={speed === "standard" ? "on" : ""}
-                  onClick={() => setSpeed("standard")}
-                >
-                  Стандарт
-                </button>
-                <button
-                  className={speed === "fast" ? "on" : ""}
-                  onClick={() => setSpeed("fast")}
-                  disabled={!canFast}
-                  title={canFast ? "Быстрый режим" : "Быстрый режим: Codex или Claude Opus"}
-                >
-                  Быстрый
-                </button>
-              </div>
-            </div>
+            {advanced && (
+              <>
+                <div className="ctrl">
+                  <label>Скорость</label>
+                  <div className="toggle">
+                    <button className={speed === "standard" ? "on" : ""} onClick={() => setSpeed("standard")}>Стандарт</button>
+                    <button
+                      className={speed === "fast" ? "on" : ""}
+                      onClick={() => setSpeed("fast")}
+                      disabled={!canFast}
+                      title={canFast ? "Быстрый режим" : "Быстрый режим: Codex или Claude Opus"}
+                    >Быстрый</button>
+                  </div>
+                </div>
 
-            <div className="ctrl">
-              <label title="Открывать видимое окно терминала на каждый прогон">
-                <input
-                  type="checkbox"
-                  checked={visibleConsole}
-                  onChange={(e) => setVisibleConsole(e.target.checked)}
-                />{" "}
-                cmd
-              </label>
-            </div>
+                <div className="ctrl">
+                  <label title="Открывать видимое окно терминала на каждый прогон">
+                    <input type="checkbox" checked={visibleConsole} onChange={(e) => setVisibleConsole(e.target.checked)} /> cmd
+                  </label>
+                </div>
+              </>
+            )}
 
             <span className="spacer" />
+            <button className="ghost-btn" onClick={() => setAdvanced((value) => !value)}>
+              {advanced ? "Скрыть настройки" : "Настройки"}
+            </button>
             <button className="send" onClick={send} disabled={busy || !prompt.trim() || !!bootError}>
               {busy ? "…" : "Отправить"}
             </button>
@@ -665,7 +848,7 @@ export default function App() {
       </div>
 
       {/* ---------------- live state panel ---------------- */}
-      <div className="panel">
+      <div className={`panel ${mobilePane === "telemetry" ? "mobile-open" : ""}`}>
         <div className="section">
           <h2>Телеметрия</h2>
           {run ? (
@@ -677,7 +860,7 @@ export default function App() {
                     color:
                       run.status === "done"
                         ? "var(--ok)"
-                        : run.status === "error"
+                        : run.status === "error" || run.status === "cancelled"
                         ? "var(--err)"
                         : "var(--accent)",
                   }}
@@ -717,9 +900,30 @@ export default function App() {
                 <span
                   className={`dot ${s.status === "done" ? "ok" : s.status === "error" ? "err" : "run"}`}
                 />
-                <span>{s.name}</span>
+                <div className="step-body">
+                  <div>{s.name}</div>
+                  {s.detail && <div className="step-detail">{s.detail}</div>}
+                  {s.metrics && Object.keys(s.metrics).length > 0 && (
+                    <div className="step-detail">
+                      {s.metrics.input_tokens ?? 0}→{s.metrics.output_tokens ?? 0} tok
+                      {s.metrics.total_cost_usd != null ? ` · $${s.metrics.total_cost_usd.toFixed(4)}` : ""}
+                    </div>
+                  )}
+                  {s.artifacts?.changed_files?.length > 0 && (
+                    <div className="step-detail">{s.artifacts.changed_files.length} file(s) changed</div>
+                  )}
+                </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {runArtifactFiles.length > 0 && (
+          <div className="section">
+            <h2>Artifacts ({runArtifactFiles.length})</h2>
+            <div className="artifact-list">
+              {runArtifactFiles.map((path) => <div key={path}>{path}</div>)}
+            </div>
           </div>
         )}
 
@@ -764,6 +968,14 @@ export default function App() {
                 <div className="agent-name">
                   {a.name} <span className="badge">{a.engine}</span>
                   {!a.editable && <span className="badge">ro</span>}
+                  <button
+                    className="memory-btn"
+                    onClick={(e) => openAgentMemory(a, e)}
+                    title="Память агента"
+                    aria-label={`Открыть память агента ${a.name}`}
+                  >
+                    память
+                  </button>
                 </div>
                 {a.description && <div className="agent-desc">{a.description}</div>}
               </div>
@@ -803,8 +1015,15 @@ export default function App() {
               <span>{health.engines.join(", ")}</span>
             </div>
           )}
+          <button className="system-action" onClick={exportBackup}>
+            Экспорт backup
+          </button>
         </div>
       </div>
+
+      {mobilePane && (
+        <button className="mobile-scrim" onClick={() => setMobilePane(null)} aria-label="Закрыть панель" />
+      )}
 
       {editing && (
         <AgentForm
@@ -814,6 +1033,44 @@ export default function App() {
           onDelete={deleteAgent}
           onCancel={() => setEditing(null)}
         />
+      )}
+
+      {memoryAgent && (
+        <div className="modal-backdrop" onClick={() => setMemoryAgent(null)}>
+          <div className="modal memory-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h2>Память: {memoryAgent.name}</h2>
+              <button className="icon-btn" onClick={() => setMemoryAgent(null)} title="Закрыть">
+                ×
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="memory-content">
+                {memoryAgent.loading ? "загрузка…" : memoryAgent.memory || "Память пока пуста."}
+              </div>
+              <label className="field">
+                <span>Новый факт или правило</span>
+                <textarea
+                  value={memoryNote}
+                  onChange={(e) => setMemoryNote(e.target.value)}
+                  rows={4}
+                  placeholder="Короткая проверенная заметка для будущих запусков"
+                />
+              </label>
+              {memoryError && <div className="form-error">{memoryError}</div>}
+            </div>
+            <div className="modal-foot">
+              <button className="danger" onClick={clearCurrentAgentMemory} disabled={memoryBusy || !memoryAgent.memory}>
+                Очистить
+              </button>
+              <span className="spacer" />
+              <button onClick={() => setMemoryAgent(null)} disabled={memoryBusy}>Закрыть</button>
+              <button className="send" onClick={appendAgentMemory} disabled={memoryBusy || !memoryNote.trim()}>
+                {memoryBusy ? "…" : "Добавить"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

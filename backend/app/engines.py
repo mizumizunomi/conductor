@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Optional
 
 from . import claude_runner, codex_runner, config
-from .procio import LogSink
+from .procio import LogSink, ProcessCancelled
 
 # The two engines Conductor drives.
 ENGINES = ("claude", "codex")
@@ -86,6 +86,12 @@ async def run(
                 speed=speed, timeout_sec=timeout_sec,
                 visible_console=visible_console, **extra,
             )
+        except ProcessCancelled as exc:
+            return {
+                "type": "result", "result": str(exc), "full_text": "",
+                "is_error": True, "cancelled": True, "engine": engine,
+                "returncode": None,
+            }
         except RuntimeError as exc:
             # popen_stream raises this on timeout-kill. Treat as transient.
             last = {

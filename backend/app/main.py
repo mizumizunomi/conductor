@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import mimetypes
 from contextlib import asynccontextmanager
 
 import re
@@ -18,7 +19,7 @@ import uuid
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import agents, config, history, jobs, mcp, memory
@@ -35,6 +36,17 @@ async def lifespan(app: FastAPI):
     pruned = history.prune_old_jobs(config.HISTORY_RETENTION_DAYS)
     if pruned:
         _log.info("pruned %d run(s) older than %d days", pruned, config.HISTORY_RETENTION_DAYS)
+    imported = history.import_legacy_runs()
+    if imported:
+        _log.info("imported %d legacy run(s) into a visible conversation", imported)
+    if config.UPLOAD_DIR.exists():
+        cutoff = time.time() - config.UPLOAD_RETENTION_DAYS * 86400
+        for path in config.UPLOAD_DIR.iterdir():
+            try:
+                if path.is_file() and path.stat().st_mtime < cutoff:
+                    path.unlink()
+            except OSError:
+                pass
     # Clear "interrupted: backend restarted" rows on startup — they are dev/reload
     # noise, not failures worth showing. mark_orphans_interrupted just tagged the
     # ones from THIS restart; this drops those plus any from earlier restarts.
@@ -100,6 +112,8 @@ class AgentRequest(BaseModel):
     effort: str = ""
     permission_mode: str = ""
     sandbox: str = ""  # codex only: read-only | workspace-write | danger-full-access
+    tools: list[str] = Field(default_factory=list)
+    disallowed_tools: list[str] = Field(default_factory=list)
 
 
 # ---- capabilities (so the UI knows what controls to render) ------------------
@@ -181,6 +195,8 @@ def save_agent(body: AgentRequest):
             effort=body.effort,
             permission_mode=body.permission_mode,
             sandbox=body.sandbox,
+            tools=body.tools,
+            disallowed_tools=body.disallowed_tools,
         )
     except agents.AgentError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -264,13 +280,19 @@ def create_chat(body: ChatRequest):
     if body.images:
         upload_root = config.UPLOAD_DIR.resolve()
         clean_images = []
+        clean_attachments = []
         from pathlib import Path as _Path
         for img in body.images:
             p = _Path(img).resolve()
             if upload_root not in p.parents or not p.is_file():
                 raise HTTPException(400, f"invalid attachment: {img}")
             clean_images.append(str(p))
+            mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+            clean_attachments.append(
+                {"path": str(p), "name": p.name, "is_image": mime.startswith("image/")}
+            )
         payload["images"] = clean_images
+        payload["attachments"] = clean_attachments
     # Fail fast on an unknown agent instead of silently running the raw prompt
     # with no system prompt at all.
     if body.agent and agents.get_agent(body.agent) is None:
@@ -297,9 +319,47 @@ class RenameRequest(BaseModel):
     title: str = Field(min_length=1, max_length=120)
 
 
+class PinRequest(BaseModel):
+    pinned: bool = True
+
+
 @app.get("/api/conversations")
-def list_conversations():
-    return {"conversations": history.list_conversations()}
+def list_conversations(archived: bool = False):
+    return {"conversations": history.list_conversations(archived=archived)}
+
+
+@app.get("/api/export")
+def export_backup():
+    """Download a portable local snapshot without runtime files or credentials."""
+    active = history.list_conversations(limit=10_000)
+    archived = history.list_conversations(limit=10_000, archived=True)
+    agent_rows = []
+    for agent in agents.list_agents():
+        row = {
+            key: value
+            for key, value in agent.items()
+            if key not in {"file", "source"}
+        }
+        try:
+            row["memory"] = memory.read(agent["id"])
+        except ValueError:
+            row["memory"] = ""
+        agent_rows.append(row)
+    payload = {
+        "schema_version": 1,
+        "generated_at": time.time(),
+        "conversations": [
+            {**conversation, "runs": history.conversation_runs(conversation["id"], limit=10_000)}
+            for conversation in [*active, *archived]
+        ],
+        "agents": agent_rows,
+    }
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    return Response(
+        json.dumps(payload, ensure_ascii=False, indent=2),
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="conductor-backup-{stamp}.json"'},
+    )
 
 
 @app.post("/api/conversations")
@@ -318,6 +378,27 @@ def get_conversation(conv_id: str):
 def rename_conversation(conv_id: str, body: RenameRequest):
     history.rename_conversation(conv_id, body.title.strip())
     return {"conversation": conv_id, "title": body.title.strip()}
+
+
+@app.post("/api/conversations/{conv_id}/archive")
+def archive_conversation(conv_id: str):
+    if not history.archive_conversation(conv_id):
+        raise HTTPException(404, "active conversation not found")
+    return {"conversation": conv_id, "archived": True}
+
+
+@app.post("/api/conversations/{conv_id}/restore")
+def restore_conversation(conv_id: str):
+    if not history.restore_conversation(conv_id):
+        raise HTTPException(404, "archived conversation not found")
+    return {"conversation": conv_id, "archived": False}
+
+
+@app.post("/api/conversations/{conv_id}/pin")
+def pin_conversation(conv_id: str, body: PinRequest):
+    if not history.pin_conversation(conv_id, body.pinned):
+        raise HTTPException(404, "active conversation not found")
+    return {"conversation": conv_id, "pinned": body.pinned}
 
 
 @app.delete("/api/conversations/{conv_id}")
@@ -365,6 +446,16 @@ def get_run(run_id: str):
     return snap
 
 
+@app.post("/api/runs/{run_id}/cancel")
+def cancel_run(run_id: str):
+    cancelled = jobs.cancel_run(run_id)
+    if cancelled is None:
+        raise HTTPException(404, "active run not found")
+    if not cancelled:
+        raise HTTPException(409, "run already finished")
+    return {"id": run_id, "status": "cancelling"}
+
+
 @app.get("/api/runs/{run_id}/stream")
 async def stream_run(run_id: str):
     """Server-Sent Events stream of a run's state in real time."""
@@ -380,7 +471,7 @@ async def stream_run(run_id: str):
             if sig != last:
                 last = sig
                 yield f"data: {json.dumps(snap)}\n\n"
-            if snap["status"] in ("done", "error"):
+            if snap["status"] in ("done", "error", "cancelled"):
                 break
             await asyncio.sleep(0.3)
 

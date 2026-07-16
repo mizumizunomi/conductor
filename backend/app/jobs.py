@@ -14,17 +14,24 @@ Claude agents). The dispatch table in `_run_job` is where new types plug in.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import itertools
+import subprocess
+import threading
 import time
 import traceback
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import agents, config, engines, history, memory, orchestrator
+from .procio import ProcessCancelled
 
 _ids = itertools.count(1)
 JOBS: dict[str, "Job"] = {}
 _queue: "asyncio.Queue[str]" = asyncio.Queue()
 _worker_tasks: list[asyncio.Task] = []
+_workspace_write_locks: dict[str, asyncio.Lock] = {}
 
 # How many jobs may run at the same time. Independent chats used to queue
 # behind each other one at a time even though they share nothing — this is the
@@ -67,7 +74,7 @@ class Job:
         self.id = str(next(_ids))
         self.type = job_type
         self.params = params
-        self.status = "queued"  # queued | running | done | error
+        self.status = "queued"  # queued | running | done | error | cancelled
         self.logs: list[str] = []
         self.steps: list[dict] = []  # [{name, status, detail}]
         self.counts: dict = {}  # live tallies for the UI (tokens, cost…)
@@ -76,6 +83,7 @@ class Job:
         self.created_at = time.time()
         self.started_at: Optional[float] = None
         self.finished_at: Optional[float] = None
+        self.cancel_event = threading.Event()
 
     def log(self, line: str) -> None:
         self.logs.append(line)
@@ -115,6 +123,49 @@ class Job:
         self.counts[key] = value
         self.persist()
 
+    def add_usage(self, result: dict | None, engine: str) -> dict:
+        """Accumulate one model call into truthful run-level telemetry."""
+        result = result or {}
+        usage = dict(result.get("usage") or {})
+        for key in ("input_tokens", "output_tokens", "total_cost_usd", "cost_usd"):
+            if key in result:
+                usage[key] = result[key]
+
+        metrics: dict[str, float | int] = {}
+        for key in ("input_tokens", "output_tokens"):
+            value = usage.get(key)
+            if isinstance(value, (int, float)):
+                metrics[key] = value
+                self.counts[key] = self.counts.get(key, 0) + value
+                engine_key = f"{engine}_{key}"
+                self.counts[engine_key] = self.counts.get(engine_key, 0) + value
+
+        cost = usage.get("total_cost_usd", usage.get("cost_usd"))
+        if isinstance(cost, (int, float)):
+            metrics["total_cost_usd"] = cost
+            self.counts["total_cost_usd"] = self.counts.get("total_cost_usd", 0) + cost
+            engine_key = f"{engine}_cost_usd"
+            self.counts[engine_key] = self.counts.get(engine_key, 0) + cost
+
+        self.counts["model_calls"] = self.counts.get("model_calls", 0) + 1
+        engine_calls = f"{engine}_calls"
+        self.counts[engine_calls] = self.counts.get(engine_calls, 0) + 1
+        self.persist()
+        return metrics
+
+    def cancel(self) -> bool:
+        if self.status not in ("queued", "running"):
+            return False
+        self.cancel_event.set()
+        self.log("■ отмена запрошена пользователем")
+        if self.status == "queued":
+            self.status = "cancelled"
+            self.error = "run cancelled by user"
+            self.finished_at = time.time()
+            self.persist()
+            _emit_finished(self)
+        return True
+
     def persist(self) -> None:
         history.upsert_job(self)
 
@@ -132,6 +183,7 @@ class Job:
             "created_at": self.created_at,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
+            "cancel_requested": self.cancel_event.is_set(),
         }
 
 
@@ -141,6 +193,14 @@ def enqueue(job_type: str, params: dict[str, Any] | None = None) -> Job:
     job.persist()
     _queue.put_nowait(job.id)
     return job
+
+
+def cancel_run(job_id: str) -> bool | None:
+    """Cancel an active run. None means the run is no longer in memory."""
+    job = JOBS.get(job_id)
+    if job is None:
+        return None
+    return job.cancel()
 
 
 def start_worker() -> None:
@@ -162,12 +222,25 @@ async def _worker_loop() -> None:
         if job is None:
             _queue.task_done()
             continue
+        if job.status == "cancelled" or job.cancel_event.is_set():
+            _queue.task_done()
+            continue
         job.status = "running"
         job.started_at = time.time()
         job.persist()
         try:
             job.result = await _run_job(job)
-            job.status = "done"
+            if job.result.get("cancelled"):
+                job.status = "cancelled"
+                job.error = "run cancelled by user"
+            elif job.result.get("is_error"):
+                job.status = "error"
+                job.error = str(job.result.get("result") or "run failed")
+            else:
+                job.status = "done"
+        except ProcessCancelled:
+            job.status = "cancelled"
+            job.error = "run cancelled by user"
         except Exception as exc:  # noqa: BLE001 - surface any failure to the UI
             job.error = f"{type(exc).__name__}: {exc}"
             job.status = "error"
@@ -238,6 +311,88 @@ def _thread_context(conversation_id: str | None, current_job_id: str) -> str:
     return "\n".join(lines)
 
 
+def _effective_sandbox(definition: dict | None, run_grant: str | None) -> str:
+    maximum = (definition or {}).get("sandbox") or config.CODEX_SANDBOX_DEFAULT
+    return config.restrict_sandbox(maximum, run_grant)
+
+
+@asynccontextmanager
+async def _workspace_write_guard(cwd: str | None, sandbox: str):
+    """Serialize writers to one workspace; read-only work stays parallel."""
+    if sandbox == "read-only":
+        yield
+        return
+    key = cwd or str(config.WORKBENCH)
+    lock = _workspace_write_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        yield
+
+
+def _raise_if_cancelled(result: dict) -> None:
+    if result.get("cancelled"):
+        raise ProcessCancelled("run cancelled by user")
+
+
+def _git_snapshot(cwd: str | None) -> dict:
+    """Fingerprint the current Git changes so a run can report only its delta."""
+    root = cwd or str(config.WORKBENCH)
+    try:
+        top = subprocess.run(
+            ["git", "-C", root, "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        ).stdout.strip()
+        tracked = subprocess.run(
+            ["git", "-C", top, "diff", "--name-only", "-z", "HEAD"],
+            capture_output=True,
+            timeout=10,
+            check=True,
+        ).stdout
+        untracked = subprocess.run(
+            ["git", "-C", top, "ls-files", "--others", "--exclude-standard", "-z"],
+            capture_output=True,
+            timeout=10,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+
+    paths = {
+        raw.decode("utf-8", errors="replace")
+        for raw in (tracked + untracked).split(b"\0")
+        if raw
+    }
+    fingerprints = {}
+    for relative in paths:
+        path = Path(top, relative)
+        try:
+            stat = path.stat()
+            if stat.st_size <= 10 * 1024 * 1024:
+                fingerprints[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+            else:
+                fingerprints[relative] = f"large:{stat.st_size}:{stat.st_mtime_ns}"
+        except OSError:
+            fingerprints[relative] = None
+    return {"root": top, "files": fingerprints}
+
+
+def _git_artifact_delta(before: dict, after: dict) -> dict | None:
+    if not after:
+        return None
+    old_files = before.get("files", {}) if before else {}
+    new_files = after.get("files", {})
+    changed = sorted(
+        path
+        for path in set(old_files) | set(new_files)
+        if old_files.get(path, "__absent__") != new_files.get(path, "__absent__")
+    )
+    if not changed:
+        return None
+    return {"workspace": after.get("root"), "changed_files": changed}
+
+
 async def _run_job(job: Job) -> dict:
     """Dispatch by job type. New orchestration types plug in here."""
     if job.type == "chat":
@@ -276,32 +431,57 @@ async def _run_one_step(
         # defined with workspace-write so the orchestrator can hand it real code
         # changes), then the request's, then the read-only default. This is what
         # lets Claude actually direct Codex to write files (Phase 16).
-        extra["sandbox"] = (
-            definition.get("sandbox") or p.get("sandbox") or config.CODEX_SANDBOX_DEFAULT
-        )
+        extra["sandbox"] = _effective_sandbox(definition, p.get("sandbox"))
         # A writing agent needs the workspace cwd to write INTO — pass the run's
         # working folder through so writes land where Roman expects.
         if p.get("cwd"):
             extra["cwd"] = p["cwd"]
+        attachments = p.get("attachments") or []
+        images = [a["path"] for a in attachments if a.get("is_image")]
+        if images:
+            extra["images"] = images
+        if attachments:
+            extra["add_dirs"] = [str(config.UPLOAD_DIR)]
         if system_prompt:
             prompt = f"{system_prompt}\n\n---\n\n{prompt}"
-    elif system_prompt:
-        extra["append_system_prompt"] = system_prompt
+    else:
+        extra["permission_mode"] = (
+            "plan" if p.get("sandbox") != "workspace-write"
+            else definition.get("permission_mode") or "acceptEdits"
+        )
+        extra["allowed_tools"] = definition.get("tools") or None
+        extra["disallowed_tools"] = definition.get("disallowed_tools") or None
+        if system_prompt:
+            extra["append_system_prompt"] = system_prompt
 
     # A delegated agent runs in its OWN visible window so Roman can watch it work
     # (his core ask: "агент открывается и работает, я вижу прогресс"). The step
     # also mirrors into the UI panel via on_log, so closing the window loses
     # nothing. Only skip the window if visible mode was explicitly turned off.
     step_visible = p.get("visible_console", True)
-    result = await engines.run(
-        step_engine,
-        prompt,
-        on_log=job.log,
-        model=definition.get("model") or None,
-        load=definition.get("effort") or load,
-        visible_console=step_visible,
-        **extra,
+    guard_mode = (
+        extra.get("sandbox", "read-only")
+        if step_engine == "codex"
+        else ("read-only" if extra.get("permission_mode") == "plan" else "workspace-write")
     )
+    artifact = None
+    async with _workspace_write_guard(p.get("cwd"), guard_mode):
+        before = await asyncio.to_thread(_git_snapshot, p.get("cwd")) if guard_mode != "read-only" else {}
+        result = await engines.run(
+            step_engine,
+            prompt,
+            on_log=job.log,
+            model=definition.get("model") or None,
+            load=definition.get("effort") or load,
+            visible_console=step_visible,
+            cancel_event=job.cancel_event,
+            **extra,
+        )
+        if guard_mode != "read-only":
+            after = await asyncio.to_thread(_git_snapshot, p.get("cwd"))
+            artifact = _git_artifact_delta(before, after)
+    _raise_if_cancelled(result)
+    metrics = job.add_usage(result, step_engine)
     output = result.get("full_text") or result.get("result") or ""
     failed = bool(result.get("is_error"))
 
@@ -311,8 +491,18 @@ async def _run_one_step(
         job.fail_step(f"{definition['name']}: {str(output)[:80]}", index=idx)
     else:
         job.finish_step("ok", index=idx)
+    job.steps[idx]["agent"] = step["agent"]
+    job.steps[idx]["engine"] = step_engine
+    job.steps[idx]["metrics"] = metrics
+    if artifact:
+        job.steps[idx]["artifacts"] = artifact
+    job.persist()
 
-    return {"id": step["id"], "agent": step["agent"], "output": output, "is_error": failed}
+    return {
+        "id": step["id"], "agent": step["agent"], "engine": step_engine,
+        "output": output, "is_error": failed, "metrics": metrics,
+        "artifacts": artifact,
+    }
 
 
 async def _run_plan_dag(
@@ -410,11 +600,16 @@ async def _verify_results(
                 model=model,
                 load=load,
                 timeout_sec=180,
+                cancel_event=job.cancel_event,
+                **({"permission_mode": "plan"} if engine == "claude" else {}),
             )
             for r in results
             if not r["is_error"] and r["output"]
         )
     )
+    for check in checks:
+        _raise_if_cancelled(check)
+        job.add_usage(check, engine)
     checks_iter = iter(checks)
     flagged = 0
     annotated: list[dict] = []
@@ -445,6 +640,18 @@ async def _run_orchestrate(job: Job) -> dict:
     """
     p = dict(job.params)
     task = p.get("prompt", "")
+    thread = _thread_context(p.get("conversation_id"), job.id)
+    if thread:
+        task = f"{thread}\n\n{task}"
+        job.log("thread: подмешан контекст беседы в оркестратор")
+    attachments = p.get("attachments") or []
+    if attachments:
+        image_count = sum(1 for a in attachments if a.get("is_image"))
+        task += (
+            f"\n\nATTACHMENTS: {len(attachments)} local file(s), including "
+            f"{image_count} image(s), are available to delegated agents. "
+            "Delegate inspection to a Codex agent when the answer depends on them."
+        )
     engine = p.get("engine") or "claude"
     model = p.get("model")
     load = p.get("load") or config.LOAD_DEFAULT
@@ -456,6 +663,7 @@ async def _run_orchestrate(job: Job) -> dict:
     plan = await orchestrator.plan(
         task, roster, engine=engine, model=model, load=load, on_log=job.log
     )
+    job.add_usage({"usage": plan.get("usage") or {}}, engine)
 
     # Direct path: the orchestrator answered itself (simple task, or no fitting
     # agent). Its answer is the result — no agent windows open. This is the
@@ -519,7 +727,11 @@ async def _run_orchestrate(job: Job) -> dict:
             on_log=None,
             model=model,
             load=load,
+            cancel_event=job.cancel_event,
+            **({"permission_mode": "plan"} if engine == "claude" else {}),
         )
+        _raise_if_cancelled(synth)
+        job.add_usage(synth, engine)
         final = synth.get("result") or synth.get("full_text") or ""
         job.finish_step("ok")
 
@@ -586,38 +798,60 @@ async def _run_chat(job: Job) -> dict:
     # runs inside the folder Roman picked, like VS Code scoping to the open dir.
     if p.get("cwd"):
         extra["cwd"] = p["cwd"]
-    # Attached images (Phase 11) flow to both engines; engines.run routes them to
-    # Codex's -i and warns+strips them for Claude (its -p has no local-image flag).
-    if p.get("images"):
-        extra["images"] = p["images"]
+    attachments = p.get("attachments") or []
+    images = [a["path"] for a in attachments if a.get("is_image")]
+    files = [a["path"] for a in attachments if not a.get("is_image")]
+    if images:
+        extra["images"] = images
+    if attachments:
+        extra["add_dirs"] = [str(config.UPLOAD_DIR)]
+    if files:
+        prompt += "\n\nATTACHED FILES (read these local paths when relevant):\n" + "\n".join(files)
     if engine == "codex":
         # Codex only: file-write policy. read-only by default so a plain chat
         # turn cannot touch the disk; a caller opts in to writes explicitly.
-        extra["sandbox"] = p.get("sandbox") or config.CODEX_SANDBOX_DEFAULT
+        extra["sandbox"] = config.restrict_sandbox(
+            (definition or {}).get("sandbox") or p.get("sandbox"), p.get("sandbox")
+        )
         # `codex exec` has no system-prompt flag, so the definition is prepended
         # to the prompt itself. Claude takes it out-of-band instead (below).
         if system_prompt:
             prompt = f"{system_prompt}\n\n---\n\n{prompt}"
-    elif system_prompt:
-        extra["append_system_prompt"] = system_prompt
+    else:
+        extra["permission_mode"] = (
+            "plan" if p.get("sandbox") != "workspace-write"
+            else (definition or {}).get("permission_mode") or "acceptEdits"
+        )
+        extra["allowed_tools"] = (definition or {}).get("tools") or None
+        extra["disallowed_tools"] = (definition or {}).get("disallowed_tools") or None
+        if system_prompt:
+            extra["append_system_prompt"] = system_prompt
 
-    result = await engines.run(
-        engine,
-        prompt,
-        on_log=job.log,
-        model=p.get("model"),
-        load=p.get("load", config.LOAD_DEFAULT),
-        speed=p.get("speed", config.SPEED_DEFAULT),
-        visible_console=p.get("visible_console", False),
-        **extra,
+    guard_mode = (
+        extra.get("sandbox", "read-only")
+        if engine == "codex"
+        else ("read-only" if extra.get("permission_mode") == "plan" else "workspace-write")
     )
+    artifact = None
+    async with _workspace_write_guard(p.get("cwd"), guard_mode):
+        before = await asyncio.to_thread(_git_snapshot, p.get("cwd")) if guard_mode != "read-only" else {}
+        result = await engines.run(
+            engine,
+            prompt,
+            on_log=job.log,
+            model=p.get("model"),
+            load=p.get("load", config.LOAD_DEFAULT),
+            speed=p.get("speed", config.SPEED_DEFAULT),
+            visible_console=p.get("visible_console", False),
+            cancel_event=job.cancel_event,
+            **extra,
+        )
+        if guard_mode != "read-only":
+            after = await asyncio.to_thread(_git_snapshot, p.get("cwd"))
+            artifact = _git_artifact_delta(before, after)
+    _raise_if_cancelled(result)
     # Surface token usage in the UI counts panel when the engine reports it.
-    usage = result.get("usage") or {}
-    for k in ("input_tokens", "output_tokens", "total_cost_usd", "cost_usd"):
-        if k in result:
-            job.set_count(k, result[k])
-        elif k in usage:
-            job.set_count(k, usage[k])
+    job.add_usage(result, engine)
     # A clean exit with NO text is not a success — the chat would show an empty
     # bubble as if the agent answered. After engines.run already retried a
     # transient empty run, a still-empty result is a real dead end; label it so
@@ -630,4 +864,9 @@ async def _run_chat(job: Job) -> dict:
         job.fail_step(result.get("result", "agent reported an error"))
     else:
         job.finish_step("ok")
+    if artifact:
+        result["artifacts"] = artifact
+        if job.steps:
+            job.steps[-1]["artifacts"] = artifact
+            job.persist()
     return result

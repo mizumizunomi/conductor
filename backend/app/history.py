@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from contextlib import contextmanager
 from typing import Any, Optional
 
 from . import config
@@ -53,16 +54,23 @@ CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     created_at REAL NOT NULL,
-    updated_at REAL NOT NULL
+    updated_at REAL NOT NULL,
+    archived_at REAL,
+    pinned INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at);
 """
 
 
-def _connect() -> sqlite3.Connection:
+@contextmanager
+def _connect():
     conn = sqlite3.connect(config.HISTORY_DB, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def init_db() -> None:
@@ -80,6 +88,40 @@ def init_db() -> None:
             "CREATE INDEX IF NOT EXISTS idx_jobs_conversation "
             "ON jobs(conversation_id)"
         )
+        conv_cols = {r["name"] for r in conn.execute("PRAGMA table_info(conversations)")}
+        if "archived_at" not in conv_cols:
+            conn.execute("ALTER TABLE conversations ADD COLUMN archived_at REAL")
+        if "pinned" not in conv_cols:
+            conn.execute("ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+
+
+def import_legacy_runs() -> int:
+    """Place pre-thread runs into one visible conversation, once.
+
+    Phase 14 preserved old rows but left conversation_id NULL, which made them
+    disappear from the thread-only UI. This migration keeps every run visible.
+    """
+    conv_id = "legacy-import"
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n, MIN(created_at) AS first, MAX(created_at) AS last "
+            "FROM jobs WHERE conversation_id IS NULL"
+        ).fetchone()
+        count = int(row["n"] or 0)
+        if not count:
+            return 0
+        first = float(row["first"] or time.time())
+        last = float(row["last"] or first)
+        conn.execute(
+            "INSERT INTO conversations (id,title,created_at,updated_at) VALUES (?,?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at",
+            (conv_id, "Импортированная история", first, last),
+        )
+        conn.execute(
+            "UPDATE jobs SET conversation_id=? WHERE conversation_id IS NULL",
+            (conv_id,),
+        )
+        return count
 
 
 def upsert_job(job: Any) -> None:
@@ -330,6 +372,33 @@ def rename_conversation(conv_id: str, title: str) -> None:
         conn.execute("UPDATE conversations SET title=? WHERE id=?", (title, conv_id))
 
 
+def archive_conversation(conv_id: str) -> bool:
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE conversations SET archived_at=?, pinned=0 WHERE id=? AND archived_at IS NULL",
+            (time.time(), conv_id),
+        )
+        return cur.rowcount > 0
+
+
+def restore_conversation(conv_id: str) -> bool:
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE conversations SET archived_at=NULL, updated_at=? WHERE id=? AND archived_at IS NOT NULL",
+            (time.time(), conv_id),
+        )
+        return cur.rowcount > 0
+
+
+def pin_conversation(conv_id: str, pinned: bool) -> bool:
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE conversations SET pinned=? WHERE id=? AND archived_at IS NULL",
+            (1 if pinned else 0, conv_id),
+        )
+        return cur.rowcount > 0
+
+
 def delete_conversation(conv_id: str) -> int:
     """Delete a thread and every run/event in it. Returns runs deleted."""
     with _connect() as conn:
@@ -343,15 +412,17 @@ def delete_conversation(conv_id: str) -> int:
         return cur.rowcount
 
 
-def list_conversations(limit: int = 200) -> list[dict]:
+def list_conversations(limit: int = 200, *, archived: bool = False) -> list[dict]:
     """Threads newest-updated first, each with its run count."""
     with _connect() as conn:
         rows = conn.execute(
             "SELECT c.id, c.title, c.created_at, c.updated_at, "
+            "c.pinned, c.archived_at, "
             "COUNT(j.id) AS runs "
             "FROM conversations c "
             "LEFT JOIN jobs j ON j.conversation_id = c.id "
-            "GROUP BY c.id ORDER BY c.updated_at DESC LIMIT ?",
+            "WHERE c.archived_at IS " + ("NOT NULL " if archived else "NULL ") +
+            "GROUP BY c.id ORDER BY c.pinned DESC, c.updated_at DESC LIMIT ?",
             (limit,),
         ).fetchall()
     return [
@@ -361,6 +432,8 @@ def list_conversations(limit: int = 200) -> list[dict]:
             "created_at": r["created_at"],
             "updated_at": r["updated_at"],
             "runs": r["runs"],
+            "pinned": bool(r["pinned"]),
+            "archived_at": r["archived_at"],
         }
         for r in rows
     ]

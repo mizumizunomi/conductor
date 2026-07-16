@@ -24,6 +24,10 @@ from typing import Optional
 # Callback for streamed output lines (synchronous — just appends to a list).
 LogSink = Callable[[str], None]
 
+
+class ProcessCancelled(RuntimeError):
+    """Raised after a user-requested cancellation kills the child process."""
+
 # Force UTF-8 on every child. On Windows the default codepage is cp1251/OEM, so a
 # child that writes Cyrillic without an explicit encoding silently corrupts it.
 _UTF8_ENV = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
@@ -59,6 +63,7 @@ def popen_stream(
     timeout_sec: int,
     input_text: Optional[str] = None,
     visible_console: bool = False,
+    cancel_event: Optional[threading.Event] = None,
 ) -> tuple[int, list[str]]:
     """Run a process, stream stdout (stderr merged) line-by-line, return (rc, lines).
 
@@ -72,7 +77,9 @@ def popen_stream(
     requirements are met: the window is on screen AND the output reaches the UI.
     """
     if visible_console:
-        return _popen_visible(args, cwd, on_line, timeout_sec, input_text)
+        return _popen_visible(
+            args, cwd, on_line, timeout_sec, input_text, cancel_event
+        )
 
     proc = subprocess.Popen(
         args,
@@ -111,11 +118,20 @@ def popen_stream(
     reader.start()
 
     killed = False
-    try:
-        proc.wait(timeout=timeout_sec)
-    except subprocess.TimeoutExpired:
-        killed = True
-        kill_tree(proc.pid)
+    cancelled = False
+    deadline = time.monotonic() + timeout_sec
+    while proc.poll() is None:
+        if cancel_event and cancel_event.is_set():
+            cancelled = True
+            kill_tree(proc.pid)
+            break
+        if time.monotonic() >= deadline:
+            killed = True
+            kill_tree(proc.pid)
+            break
+        time.sleep(0.1)
+
+    if killed or cancelled:
         try:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
@@ -123,6 +139,8 @@ def popen_stream(
 
     reader.join(timeout=5)
 
+    if cancelled:
+        raise ProcessCancelled("run cancelled by user")
     if killed:
         raise RuntimeError(f"process exceeded {timeout_sec}s and was killed")
     return proc.returncode, lines
@@ -134,6 +152,7 @@ def _popen_visible(
     on_line: Optional[LogSink],
     timeout_sec: int,
     input_text: Optional[str],
+    cancel_event: Optional[threading.Event],
 ) -> tuple[int, list[str]]:
     """Run the child in a visible console while still capturing its output.
 
@@ -215,11 +234,20 @@ def _popen_visible(
     tail.start()
 
     killed = False
-    try:
-        proc.wait(timeout=timeout_sec)
-    except subprocess.TimeoutExpired:
-        killed = True
-        kill_tree(proc.pid)
+    cancelled = False
+    deadline = time.monotonic() + timeout_sec
+    while proc.poll() is None:
+        if cancel_event and cancel_event.is_set():
+            cancelled = True
+            kill_tree(proc.pid)
+            break
+        if time.monotonic() >= deadline:
+            killed = True
+            kill_tree(proc.pid)
+            break
+        time.sleep(0.1)
+
+    if killed or cancelled:
         try:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
@@ -232,6 +260,8 @@ def _popen_visible(
 
     shutil.rmtree(tmpdir, ignore_errors=True)
 
+    if cancelled:
+        raise ProcessCancelled("run cancelled by user")
     if killed:
         raise RuntimeError(f"process exceeded {timeout_sec}s and was killed")
     return proc.returncode, lines

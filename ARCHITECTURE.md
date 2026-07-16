@@ -1,0 +1,66 @@
+# Conductor architecture
+
+## Request flow
+
+```text
+POST /api/chat
+  -> validate workspace and uploaded paths
+  -> persist queued Job
+  -> bounded worker pool (max 3 jobs)
+     -> direct: resolve agent + thread context -> engine
+     -> auto: planner -> dependency DAG -> optional Ultracode verification -> synthesis
+  -> persist snapshots/events in SQLite
+  -> stream complete snapshots over SSE
+```
+
+The UI keeps one active run per conversation, so work can continue in a background thread while Roman opens another. Reopening a thread rebuilds the transcript from SQLite rather than trusting transient React state.
+
+## Capability boundary
+
+There are two independent permission inputs:
+
+| Input | Meaning |
+|---|---|
+| Agent maximum | What this role may ever do |
+| Run grant | What Roman allows for this specific turn |
+
+For Codex, `effective = min(agent maximum, run grant)` across `read-only < workspace-write < danger-full-access`. The web UI exposes only read-only and workspace-write per run. For Claude, read-only maps to `plan`; a writing grant uses the agent's saved permission mode, while allowed/disallowed tool lists still apply.
+
+The planner, verifier, and synthesis calls are always non-writing. Specialist writes are guarded by a per-workspace async lock. This keeps independent read-only tasks parallel but prevents two agents from racing over the same files.
+
+## Persistence
+
+| Data | Store | Git |
+|---|---|---|
+| Agent definitions/policy | `agents/*.md` | versioned |
+| Agent notes | `agents/memory/*.md` | ignored runtime state |
+| Conversations, runs, events, telemetry | `backend/conductor.db` | ignored runtime state |
+| Attachments | `backend/uploads/` | ignored, cleaned after 30 days |
+| Portable backup | browser-downloaded JSON | outside repo |
+
+Run history is retained for 90 days. Conversations remain even when their old runs are pruned, and archived conversations are soft-deleted. On startup, unfinished jobs are marked interrupted, legacy jobs without a conversation are migrated into `legacy-import`, and expired uploads are removed.
+
+## Observability and artifacts
+
+Each run snapshot contains status, timestamps, logs, steps, usage counters, error, and result. Each model call contributes to aggregate input/output token and cost counters when the CLI reports them. Missing cost is left missing rather than estimated.
+
+For a writing run in a Git workspace, Conductor fingerprints dirty/untracked files immediately before and after the protected engine call. The resulting `changed_files` list shows the delta created during that run, including a file that was already dirty and changed again. It is an audit hint, not an automatic commit or proof that the code is correct.
+
+## Cancellation
+
+`POST /api/runs/{id}/cancel` sets a thread-safe event shared by the queue, job, engine wrapper, and subprocess runner. A queued run becomes terminal immediately. A running run kills the CLI process tree and ends as `cancelled`; SSE treats it as a terminal state.
+
+## Recovery
+
+- Backend restart: persisted threads/runs reload from SQLite; orphaned active jobs become interrupted rather than hanging forever.
+- Failed run: the error remains in its thread and can be cleared without deleting successful turns.
+- Accidental conversation cleanup: use archive/restore in the UI. Permanent API deletion is intentionally not exposed there.
+- Local-state loss: use the System panel's JSON export regularly. The export contains conversations with runs plus agent definitions and memory, but no credentials or uploaded file contents.
+- Concurrent edits: writing agents are serialized per selected workspace. Conductor does not auto-merge, commit, push, or create worktrees.
+
+## Deliberate limits
+
+- Single trusted local user; there is no authentication layer.
+- CLI reasoning traces are not exposed by the current headless protocols.
+- Semantic/RAG memory is not enabled. Curated bounded notes are safer until there is enough real corpus and retrieval evaluation data.
+- Automatic worktree/merge/push is not enabled. Writes are serialized, and repository-changing Git operations remain explicit user decisions.

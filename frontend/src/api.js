@@ -21,8 +21,25 @@ export const getCapabilities = () => req("/api/capabilities");
 export const getWorkspaces = () => req("/api/workspaces");
 export const getMcpServers = () => req("/api/mcp");
 
+export async function downloadBackup() {
+  const res = await fetch("/api/export");
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  const blob = await res.blob();
+  const disposition = res.headers.get("Content-Disposition") || "";
+  const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] || "conductor-backup.json";
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 // ---- conversations (threads) ----
-export const listConversations = () => req("/api/conversations");
+export const listConversations = (archived = false) =>
+  req(`/api/conversations?archived=${archived}`);
 export const createConversation = (title = "Новый чат") =>
   req("/api/conversations", {
     method: "POST",
@@ -38,6 +55,16 @@ export const renameConversation = (id, title) =>
   });
 export const deleteConversation = (id) =>
   req(`/api/conversations/${id}`, { method: "DELETE" });
+export const archiveConversation = (id) =>
+  req(`/api/conversations/${id}/archive`, { method: "POST" });
+export const restoreConversation = (id) =>
+  req(`/api/conversations/${id}/restore`, { method: "POST" });
+export const pinConversation = (id, pinned) =>
+  req(`/api/conversations/${id}/pin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pinned }),
+  });
 export const listAgents = () => req("/api/agents");
 export const clearFailedRuns = () =>
   req("/api/runs/failed?only_interrupted=false", { method: "DELETE" });
@@ -69,8 +96,18 @@ export const saveAgent = (agent) =>
   });
 
 export const deleteAgent = (id) => req(`/api/agents/${id}`, { method: "DELETE" });
+export const getAgentMemory = (id) => req(`/api/agents/${id}/memory`);
+export const addAgentMemory = (id, note) =>
+  req(`/api/agents/${id}/memory`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ note }),
+  });
+export const clearAgentMemory = (id) =>
+  req(`/api/agents/${id}/memory`, { method: "DELETE" });
 export const listRuns = () => req("/api/runs");
 export const getRun = (id) => req(`/api/runs/${id}`);
+export const cancelRun = (id) => req(`/api/runs/${id}/cancel`, { method: "POST" });
 export const getRunHistory = (limit = 100) => req(`/api/runs/history?limit=${limit}`);
 
 export const sendChat = (body) =>
@@ -100,7 +137,7 @@ export function streamRun(runId, onSnapshot, onDone) {
     onSnapshot(snap);
     // The server closes the stream after a terminal status; close our side too
     // so EventSource does not auto-reconnect to a finished run.
-    if (snap.status === "done" || snap.status === "error") {
+    if (["done", "error", "cancelled"].includes(snap.status)) {
       es.close();
       onDone?.(snap);
     }

@@ -24,6 +24,7 @@ import re
 from typing import Any, Callable, Optional
 
 from . import agents, config, engines
+from .procio import ProcessCancelled
 
 # The orchestrator decides one of two things per task: answer it directly, or
 # delegate to one or more specialist agents. Delegation produces a small, flat
@@ -169,14 +170,20 @@ async def plan(
         model=model,
         load=load,
         timeout_sec=300,
+        **({"permission_mode": "plan"} if engine == "claude" else {}),
     )
+    if result.get("cancelled"):
+        raise ProcessCancelled("run cancelled by user")
     if result.get("is_error"):
         raise RuntimeError(f"planner failed: {str(result.get('result'))[:200]}")
 
     raw = result.get("result") or result.get("full_text") or ""
     parsed = _extract_json(raw)
     reasoning = str(parsed.get("reasoning") or "").strip()
-    usage = result.get("usage", {})
+    usage = dict(result.get("usage") or {})
+    for key in ("input_tokens", "output_tokens", "total_cost_usd", "cost_usd"):
+        if key in result:
+            usage[key] = result[key]
 
     # Direct path: the orchestrator judged it could answer without agents. Its
     # answer IS the result — no steps, no window, no synthesis pass.
