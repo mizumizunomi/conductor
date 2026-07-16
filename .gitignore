@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Node / Vite
+node_modules/
+dist/
+.vite/
+
+# Local state (durable state lives in files, but runtime DBs/logs are local)
+*.db
+*.db-shm
+*.db-wal
+*.log
+backend/conductor.db*
+backend/*.local.json
+
+# Agent DEFINITIONS in agents/*.md ARE versioned - they're worth keeping and
+# diffing. What each agent REMEMBERS is runtime state, so it is not.
+agents/memory/
+
+# Uploaded attachments (Phase 11) — runtime state, not source.
+backend/uploads/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets — never commit
+.env
+*.secret
+auth.json

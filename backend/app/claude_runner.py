@@ -1,0 +1,138 @@
+"""Headless Claude Code runner (`claude -p`).
+
+Each call spawns a fresh secondary worker with its own context. It receives the
+task prompt on stdin (not argv — the Windows npm shim mangles multi-line argv)
+and streams stream-json events back. Effort ("load dial") and model are passed
+per call; the caller maps the UI load level to a Claude --effort value via
+config.CLAUDE_EFFORT_MAP.
+
+Verified live: `claude -p` supports `--effort low|medium|high|max`,
+`--max-budget-usd`, and `--output-format stream-json` (PLAN.md §6).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Optional
+
+from . import config
+from .procio import LogSink, popen_stream
+
+
+async def run_claude(
+    prompt: str,
+    *,
+    on_log: Optional[LogSink] = None,
+    model: str = config.CLAUDE_DEFAULT_MODEL,   # "sonnet" | "opus" (or a full id)
+    effort: Optional[str] = None,                # "low" | "medium" | "high" | "max"
+    permission_mode: str = "acceptEdits",
+    skip_permissions: bool = False,
+    allowed_tools: Optional[list[str]] = None,
+    add_dirs: Optional[list[str]] = None,
+    append_system_prompt: Optional[str] = None,
+    max_budget_usd: Optional[float] = None,
+    cwd: Optional[str] = None,
+    timeout_sec: int = 1200,
+    visible_console: bool = False,
+) -> dict:
+    """Run `claude -p` and return the parsed final ``result`` event as a dict.
+
+    ``cwd`` is the working directory the agent runs in — the "workspace tab"
+    picked in the UI (Phase 10). It defaults to the Workbench root; whatever it
+    is, it is also granted tool access via --add-dir so Claude can read/write
+    inside it, matching how VS Code scopes an agent to the open folder.
+    """
+    resolved_model = config.CLAUDE_MODELS.get(model, model)
+    work_dir = cwd or str(config.WORKBENCH)
+
+    args: list[str] = [
+        config.CLAUDE_BIN,
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        resolved_model,
+    ]
+    if effort:
+        args += ["--effort", effort]
+    if skip_permissions:
+        args.append("--dangerously-skip-permissions")
+    else:
+        args += ["--permission-mode", permission_mode]
+    # Grant tool access to the working dir (and any extra dirs). Using work_dir
+    # here keeps "where the agent runs" and "what it may touch" in sync.
+    for d in add_dirs or [work_dir]:
+        args += ["--add-dir", d]
+    if allowed_tools:
+        args += ["--allowedTools", " ".join(allowed_tools)]
+    if append_system_prompt:
+        # claude.CMD is an npm batch-file shim, so Windows must launch it via
+        # `cmd.exe /c` regardless of shell=False — and cmd's argv parser has no
+        # way to carry a literal newline inside one %*-forwarded argument. A
+        # multi-line value silently truncates at the first \n (verified live:
+        # the reply came back cut off mid-stream). Collapse to one line; the
+        # content survives, only the formatting is lost, which the model does
+        # not need to use the facts.
+        args += ["--append-system-prompt", " ".join(append_system_prompt.split())]
+    if max_budget_usd is not None:
+        args += ["--max-budget-usd", str(max_budget_usd)]
+
+    final_result: dict = {}
+    assistant_text: list[str] = []
+
+    def on_line(line: str) -> None:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            if on_log:
+                on_log(line)
+            return
+        _handle_event(event, assistant_text, on_log)
+        if event.get("type") == "result":
+            final_result.update(event)
+
+    rc, _ = await asyncio.to_thread(
+        popen_stream,
+        args,
+        work_dir,
+        on_line,
+        timeout_sec,
+        prompt,
+        visible_console,
+    )
+
+    if not final_result:
+        # No `result` event arrived, so fall back to the exit code. `rc` is None
+        # when it could not be reaped (the npm shim exits differently than the
+        # node child it spawns) — treat only a non-zero code as failure, since a
+        # missing code says nothing about success.
+        failed_rc = rc is not None and rc != 0
+        final_result = {
+            "type": "result",
+            "subtype": "no_result_event",
+            "result": "\n".join(assistant_text).strip(),
+            # Text but no result event = the run produced output; trust the text.
+            "is_error": failed_rc or not assistant_text,
+            "returncode": rc,
+        }
+    # Expose the full concatenated assistant text too — `result` is only the
+    # final reply, and multi-turn runs carry findings in earlier text blocks.
+    final_result["full_text"] = "\n".join(assistant_text).strip()
+    final_result["engine"] = "claude"
+    return final_result
+
+
+def _handle_event(event: dict, assistant_text: list[str], on_log: Optional[LogSink]) -> None:
+    etype = event.get("type")
+    if etype == "assistant":
+        for block in event.get("message", {}).get("content", []):
+            if block.get("type") == "text" and block.get("text"):
+                assistant_text.append(block["text"])
+                if on_log:
+                    on_log(block["text"])
+            elif block.get("type") == "tool_use":
+                if on_log:
+                    on_log(f"→ tool: {block.get('name')}")
+    elif etype == "result" and on_log:
+        on_log(f"✓ done ({event.get('subtype', 'ok')})")
