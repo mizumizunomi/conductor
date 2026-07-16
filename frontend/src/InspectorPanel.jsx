@@ -12,6 +12,48 @@ function formatMetric(key, value) {
   return new Intl.NumberFormat("en-US", { notation: Number(value) > 99_999 ? "compact" : "standard" }).format(value);
 }
 
+function planStepStatus(run, plannedStep) {
+  const execution = (run?.steps || []).find((step) => step.plan_step_id === plannedStep.id);
+  if (execution) return execution.status;
+  return ["done", "error", "cancelled"].includes(run?.status) ? "skipped" : "queued";
+}
+
+function OrchestrationGraph({ run }) {
+  const plannedSteps = run?.plan?.steps || [];
+  if (!plannedSteps.length) return null;
+  return (
+    <section className="inspector-section orchestration-graph" aria-labelledby="orchestration-graph-title">
+      <div className="section-title">
+        <span id="orchestration-graph-title">Orchestration graph</span>
+        <b>{plannedSteps.length} nodes</b>
+      </div>
+      {run.plan.reasoning && <p className="plan-rationale">{run.plan.reasoning}</p>}
+      <ol className="graph-nodes">
+        {plannedSteps.map((step, index) => {
+          const status = planStepStatus(run, step);
+          return (
+            <li className={`graph-node ${status}`} key={step.id}>
+              <span className="graph-rail" aria-hidden="true"><i>{index + 1}</i></span>
+              <div className="graph-card">
+                <div className="graph-card-head">
+                  <strong>{step.agent}</strong>
+                  <span>{status}</span>
+                </div>
+                <p>{step.task}</p>
+                <div className="graph-dependencies">
+                  {step.depends_on?.length
+                    ? <><span>after</span>{step.depends_on.map((dependency) => <code key={dependency}>{dependency}</code>)}</>
+                    : <span>starts independently</span>}
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
 export default function InspectorPanel({
   mobileOpen,
   run,
@@ -23,9 +65,19 @@ export default function InspectorPanel({
   onCreateAgent,
   onEditAgent,
   onOpenAgentMemory,
+  knowledgeCandidates,
+  knowledgeBusy,
+  knowledgeError,
+  onAcceptKnowledge,
+  onRejectKnowledge,
   mcpServers,
   health,
   onExport,
+  onPauseRun,
+  onResumeRun,
+  onCancelRun,
+  onRetryRun,
+  controlBusy,
   tab,
   onTabChange,
 }) {
@@ -41,6 +93,12 @@ export default function InspectorPanel({
     ["output", run?.counts?.output_tokens],
     ["cost", run?.counts?.total_cost_usd ?? run?.counts?.cost_usd],
   ], [run?.counts]);
+  const inspectorTitle = {
+    run: "Run intelligence",
+    agents: "Agent roster",
+    knowledge: "Knowledge inbox",
+    system: "System status",
+  }[tab] || "Inspector";
 
   useEffect(() => {
     if (!isRunning(run)) return undefined;
@@ -53,13 +111,13 @@ export default function InspectorPanel({
       <div className="inspector-head">
         <div>
           <span className="eyebrow">Inspector</span>
-          <strong>{tab === "run" ? "Run intelligence" : tab === "agents" ? "Agent roster" : "System status"}</strong>
+          <strong>{inspectorTitle}</strong>
         </div>
         <span className={`system-orb ${health?.ok ? "online" : "offline"}`} title={health?.ok ? "Backend online" : "Backend offline"} />
       </div>
 
       <div className="inspector-tabs" role="tablist" aria-label="Inspector sections">
-        {[["run", "Run"], ["agents", `Agents ${agents.length}`], ["system", "System"]].map(([id, label]) => (
+        {[["run", "Run"], ["agents", `Agents ${agents.length}`], ["knowledge", `Learn ${knowledgeCandidates.length}`], ["system", "System"]].map(([id, label]) => (
           <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "active" : ""} onClick={() => onTabChange(id)}>{label}</button>
         ))}
       </div>
@@ -88,6 +146,20 @@ export default function InspectorPanel({
                     <span>{steps.length ? `${completed}/${steps.length} steps` : "initializing"}</span>
                     <span>{duration == null ? "—" : `${duration.toFixed(1)}s`}</span>
                   </div>
+                  <div className="run-controls" aria-label="Run controls">
+                    {run.status === "running" && (
+                      <button onClick={onPauseRun} disabled={controlBusy}>Pause after call</button>
+                    )}
+                    {["pausing", "paused"].includes(run.status) && (
+                      <button className="primary" onClick={onResumeRun} disabled={controlBusy}>Resume</button>
+                    )}
+                    {isRunning(run) && (
+                      <button className="danger" onClick={onCancelRun} disabled={controlBusy}>Stop</button>
+                    )}
+                    {!isRunning(run) && (
+                      <button className="primary" onClick={onRetryRun} disabled={controlBusy}>Retry run</button>
+                    )}
+                  </div>
                 </section>
 
                 <section className="metric-grid" aria-label="Run metrics">
@@ -95,6 +167,8 @@ export default function InspectorPanel({
                     <div className="metric-card" key={key}><span>{key}</span><strong>{formatMetric(key, value)}</strong></div>
                   ))}
                 </section>
+
+                <OrchestrationGraph run={run} />
 
                 {steps.length > 0 && (
                   <section className="inspector-section">
@@ -156,6 +230,45 @@ export default function InspectorPanel({
                 </div>
               </div>
             ))}
+          </section>
+        )}
+
+        {tab === "knowledge" && (
+          <section className="knowledge-inbox">
+            <div className="knowledge-intro">
+              <span className="eyebrow">Review gate</span>
+              <strong>Teach agents from completed work</strong>
+              <p>Conductor proposes bounded observations. Only accepted items enter an agent's runtime memory.</p>
+            </div>
+            {knowledgeError && <div className="knowledge-error" role="alert">{knowledgeError}</div>}
+            {!knowledgeCandidates.length && (
+              <div className="inspector-empty compact">
+                <span className="empty-orbit"><i /><i /><i /></span>
+                <strong>Inbox clear</strong>
+                <span>Useful evidence from successful agent runs will appear here.</span>
+              </div>
+            )}
+            {knowledgeCandidates.map((candidate) => {
+              const busy = knowledgeBusy === candidate.id;
+              return (
+                <article className="knowledge-card" key={candidate.id}>
+                  <div className="knowledge-card-head">
+                    <span className="agent-avatar codex">{candidate.agent_id.slice(0, 1).toUpperCase()}</span>
+                    <div><strong>{candidate.agent_id}</strong><small>run #{candidate.run_id} · {Math.round(candidate.confidence * 100)}% confidence</small></div>
+                    <span className="status-chip queued">pending</span>
+                  </div>
+                  <h3>{candidate.title}</h3>
+                  <p>{candidate.content}</p>
+                  <div className="knowledge-evidence">
+                    {(candidate.evidence || []).map((item) => <span key={item}>{item}</span>)}
+                  </div>
+                  <div className="knowledge-actions">
+                    <button onClick={() => onRejectKnowledge(candidate)} disabled={busy}>Reject</button>
+                    <button className="primary" onClick={() => onAcceptKnowledge(candidate)} disabled={busy}>{busy ? "Saving…" : "Accept to memory"}</button>
+                  </div>
+                </article>
+              );
+            })}
           </section>
         )}
 

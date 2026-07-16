@@ -9,7 +9,7 @@ export function sumCounts(base, countsList) {
 }
 
 export function isRunning(run) {
-  return ["queued", "running"].includes(run?.status);
+  return ["queued", "running", "pausing", "paused"].includes(run?.status);
 }
 
 export function resolveRunRouting(agentId, engine, dialsOverridden) {

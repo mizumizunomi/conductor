@@ -30,6 +30,8 @@ test("runsToMessages preserves cancelled runs as visible errors", () => {
 test("isRunning is scoped to active statuses", () => {
   assert.equal(isRunning({ status: "queued" }), true);
   assert.equal(isRunning({ status: "running" }), true);
+  assert.equal(isRunning({ status: "pausing" }), true);
+  assert.equal(isRunning({ status: "paused" }), true);
   assert.equal(isRunning({ status: "done" }), false);
 });
 

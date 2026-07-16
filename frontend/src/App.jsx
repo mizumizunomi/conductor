@@ -62,6 +62,7 @@ export default function App() {
   const [advanced, setAdvanced] = useState(false);
   const [runsByConv, setRunsByConv] = useState({});
   const [submitting, setSubmitting] = useState(false);
+  const [runControlBusy, setRunControlBusy] = useState(false);
   // Running total across the session (not just the current run) — cost/tokens
   // accumulate additively across runs, so a sum here reads as "session so far".
   const [sessionCounts, setSessionCounts] = useState({});
@@ -72,6 +73,9 @@ export default function App() {
   const [memoryNote, setMemoryNote] = useState("");
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [memoryError, setMemoryError] = useState(null);
+  const [knowledgeCandidates, setKnowledgeCandidates] = useState([]);
+  const [knowledgeBusy, setKnowledgeBusy] = useState(null);
+  const [knowledgeError, setKnowledgeError] = useState(null);
   const [workspaces, setWorkspaces] = useState([]);
   const [cwd, setCwd] = useState(""); // "" = default (Workbench root)
   const [attachments, setAttachments] = useState([]); // [{path, name, is_image}]
@@ -97,7 +101,7 @@ export default function App() {
   const loadLevels = caps?.load_levels ?? ["low", "medium", "high", "ultracode"];
   const load = loadLevels[loadIdx] ?? "high";
   const run = activeConv ? runsByConv[activeConv] : null;
-  const consoleRun = run || inspectedRun;
+  const consoleRun = inspectedRun || run;
   const busy = submitting || isRunning(run);
   const anyBusy = Object.values(runsByConv).some(isRunning);
 
@@ -179,7 +183,7 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [h, c, a, w, mcp, convs, archived] = await Promise.all([
+        const [h, c, a, w, mcp, convs, archived, learning] = await Promise.all([
           api.getHealth(),
           api.getCapabilities(),
           api.listAgents(),
@@ -187,6 +191,7 @@ export default function App() {
           api.getMcpServers().catch(() => ({ servers: [] })),
           api.listConversations().catch(() => ({ conversations: [] })),
           api.listConversations(true).catch(() => ({ conversations: [] })),
+          api.listKnowledge().catch(() => ({ candidates: [] })),
         ]);
         setHealth(h);
         setCaps(c);
@@ -195,6 +200,7 @@ export default function App() {
         setMcpServers(mcp.servers ?? []);
         setConversations(convs.conversations ?? []);
         setArchivedConversations(archived.conversations ?? []);
+        setKnowledgeCandidates(learning.candidates ?? []);
         const idx = (c.load_levels ?? []).indexOf(c.load_default);
         if (idx >= 0) setLoadIdx(idx);
 
@@ -278,6 +284,37 @@ export default function App() {
     }
   };
 
+  const refreshKnowledge = async () => {
+    try {
+      const result = await api.listKnowledge();
+      setKnowledgeCandidates(result.candidates ?? []);
+      setKnowledgeError(null);
+    } catch (err) {
+      setKnowledgeError(err.message);
+    }
+  };
+
+  const reviewKnowledge = async (candidate, decision) => {
+    if (!candidate || knowledgeBusy) return;
+    setKnowledgeBusy(candidate.id);
+    setKnowledgeError(null);
+    try {
+      if (decision === "accept") await api.acceptKnowledge(candidate.id);
+      else await api.rejectKnowledge(candidate.id);
+      setKnowledgeCandidates((current) => current.filter((item) => item.id !== candidate.id));
+    } catch (err) {
+      setKnowledgeError(err.message);
+    } finally {
+      setKnowledgeBusy(null);
+    }
+  };
+
+  useEffect(() => {
+    if (inspectorTab === "knowledge") refreshKnowledge();
+    // Refreshing on tab entry keeps automated proposals current without polling.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inspectorTab]);
+
   // Open a thread: load its transcript into the chat and make it active.
   const openConversation = async (id) => {
     setMobilePane(null);
@@ -315,7 +352,7 @@ export default function App() {
     e?.stopPropagation();
     if (!window.confirm("Убрать беседу в архив? История останется доступна.")) return;
     const activeRun = runsByConv[id];
-    if (["queued", "running"].includes(activeRun?.status)) {
+    if (isRunning(activeRun)) {
       await api.cancelRun(activeRun.id).catch(() => {});
     }
     try {
@@ -456,6 +493,51 @@ export default function App() {
     }
   };
 
+  const watchRun = (job, convId, replyEngine) => {
+    const subscriptionKey = convId || `run:${job.id}`;
+    if (convId) setRunsByConv((current) => ({ ...current, [convId]: job }));
+    setInspectedRun(job);
+
+    subscriptions.current.get(subscriptionKey)?.();
+    const unsubscribe = api.streamRun(
+      job.id,
+      (snapshot) => {
+        if (convId) setRunsByConv((current) => ({ ...current, [convId]: snapshot }));
+        if (!convId || activeConvRef.current === convId) setInspectedRun(snapshot);
+      },
+      (snapshot) => {
+        const reply = snapshot.result?.full_text || snapshot.result?.result || snapshot.error || "(empty response)";
+        const seconds = snapshot.finished_at && snapshot.started_at
+          ? snapshot.finished_at - snapshot.started_at
+          : null;
+        const counts = snapshot.counts || {};
+        if (convId && activeConvRef.current === convId) {
+          setMessages((current) => [
+            ...current,
+            {
+              role: snapshot.status === "done" ? replyEngine : "error",
+              text: snapshot.status === "done" ? reply : snapshot.error || reply,
+              meta: {
+                secs: seconds,
+                runId: snapshot.id,
+                status: snapshot.status,
+                engine: replyEngine,
+                inTok: counts.input_tokens,
+                outTok: counts.output_tokens,
+                cost: counts.total_cost_usd ?? counts.cost_usd,
+              },
+            },
+          ]);
+          setSessionCounts((current) => sumCounts(current, [snapshot.counts]));
+        }
+        subscriptions.current.delete(subscriptionKey);
+        refreshConversations();
+        window.setTimeout(refreshKnowledge, 250);
+      }
+    );
+    subscriptions.current.set(subscriptionKey, unsubscribe);
+  };
+
   const send = useCallback(async () => {
     const text = prompt.trim();
     if (!text || busy) return;
@@ -499,61 +581,58 @@ export default function App() {
         conversation_id: convId,
       });
       setAttachments([]); // consumed by this turn
-      setRunsByConv((current) => ({ ...current, [convId]: job }));
-      setInspectedRun(job);
       setMainView("workspace");
       setSubmitting(false);
-
-      subscriptions.current.get(convId)?.();
-      const unsubscribe = api.streamRun(
-        job.id,
-        (snap) => {
-          setRunsByConv((current) => ({ ...current, [convId]: snap }));
-          if (activeConvRef.current === convId) setInspectedRun(snap);
-        },
-        (snap) => {
-          const reply =
-            snap.result?.full_text || snap.result?.result || snap.error || "(пустой ответ)";
-          const secs =
-            snap.finished_at && snap.started_at
-              ? snap.finished_at - snap.started_at
-              : null;
-          const c = snap.counts || {};
-          if (activeConvRef.current === convId) {
-            setMessages((m) => [
-              ...m,
-              {
-                role: snap.status === "done" ? engine : "error",
-                text: snap.status === "done" ? reply : snap.error || reply,
-                meta: {
-                  secs,
-                  runId: snap.id,
-                  status: snap.status,
-                  engine,
-                  inTok: c.input_tokens,
-                  outTok: c.output_tokens,
-                  cost: c.total_cost_usd ?? c.cost_usd,
-                },
-              },
-            ]);
-            setSessionCounts((prev) => sumCounts(prev, [snap.counts]));
-          }
-          subscriptions.current.delete(convId);
-          // Refresh the thread list so the just-used thread rises to the top and
-          // shows its (possibly newly set) title.
-          refreshConversations();
-        }
-      );
-      subscriptions.current.set(convId, unsubscribe);
+      watchRun(job, convId, engine);
     } catch (err) {
       setMessages((m) => [...m, { role: "error", text: err.message }]);
       setSubmitting(false);
     }
   }, [prompt, busy, engine, model, load, speed, visibleConsole, agentId, dialsOverridden, cwd, attachments, activeConv, sandbox]);
 
-  const cancelActiveRun = async () => {
-    if (!run || !["queued", "running"].includes(run.status)) return;
-    await api.cancelRun(run.id);
+  const applyControlledSnapshot = (snapshot) => {
+    const conversationId = snapshot?.params?.conversation_id;
+    if (conversationId) {
+      setRunsByConv((current) => ({ ...current, [conversationId]: snapshot }));
+    }
+    setInspectedRun(snapshot);
+  };
+
+  const runControl = async (action, target = consoleRun) => {
+    if (!target?.id || runControlBusy) return;
+    setRunControlBusy(true);
+    try {
+      const snapshot = await action(target.id);
+      if (snapshot?.params) applyControlledSnapshot(snapshot);
+    } catch (err) {
+      setMessages((current) => [...current, { role: "error", text: `run #${target.id}: ${err.message}` }]);
+    } finally {
+      setRunControlBusy(false);
+    }
+  };
+
+  const pauseActiveRun = () => runControl(api.pauseRun);
+  const resumeActiveRun = () => runControl(api.resumeRun);
+  const cancelActiveRun = () => runControl(api.cancelRun);
+
+  const retryActiveRun = async () => {
+    if (!consoleRun?.id || runControlBusy) return;
+    setRunControlBusy(true);
+    try {
+      const job = await api.retryRun(consoleRun.id);
+      const conversationId = job.params?.conversation_id || activeConv;
+      if (conversationId && conversationId !== activeConv) {
+        setActiveConv(conversationId);
+        activeConvRef.current = conversationId;
+      }
+      watchRun(job, conversationId, job.params?.engine || consoleRun.params?.engine || engine);
+      setMainView("workspace");
+      setInspectorTab("run");
+    } catch (err) {
+      setMessages((current) => [...current, { role: "error", text: `retry #${consoleRun.id}: ${err.message}` }]);
+    } finally {
+      setRunControlBusy(false);
+    }
   };
 
   const inspectMessageRun = async (runId) => {
@@ -622,6 +701,7 @@ export default function App() {
     { id: "toggle-threads", label: `${sidebarOpen ? "Hide" : "Show"} thread sidebar`, hint: "Shortcut Ctrl B", group: "Layout", icon: "panel", onSelect: () => setSidebarOpen((value) => !value) },
     { id: "toggle-inspector", label: `${inspectorOpen ? "Hide" : "Show"} inspector`, hint: "Shortcut Ctrl \\", group: "Layout", icon: "panel", onSelect: toggleInspector },
     { id: "create-agent", label: "Create agent", hint: "Add a saved specialist role", group: "Action", icon: "agent", onSelect: () => { setInspectorOpen(true); setInspectorTab("agents"); setEditing({}); } },
+    { id: "knowledge-inbox", label: "Open knowledge inbox", hint: `${knowledgeCandidates.length} learning proposals`, group: "Agent", icon: "agent", keywords: "memory learning knowledge память обучение", onSelect: () => { setInspectorOpen(true); setInspectorTab("knowledge"); } },
     { id: "export", label: "Export backup", hint: "Download local workspace snapshot", group: "System", icon: "export", onSelect: exportBackup },
     ...visibleConversations.slice(0, 6).map((conversation) => ({
       id: `thread-${conversation.id}`,
@@ -775,8 +855,8 @@ export default function App() {
               <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="M5 5l14 14m0-14L5 19" /></svg>
             </button>
           )}
-          {["queued", "running"].includes(run?.status) && (
-            <button className="chrome-icon stop" onClick={cancelActiveRun} title="Остановить активный прогон" aria-label="Остановить активный прогон">
+          {isRunning(run) && (
+            <button className="chrome-icon stop" onClick={() => runControl(api.cancelRun, run)} title="Остановить активный прогон" aria-label="Остановить активный прогон">
               <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><rect x="6" y="6" width="12" height="12" rx="1" /></svg>
             </button>
           )}
@@ -859,12 +939,12 @@ export default function App() {
             <div className="live-run-card" role="status" aria-live="polite">
               <div className="live-run-head">
                 <span className="live-run-icon"><span className="dot run" /></span>
-                <div><strong>{run?.status === "queued" ? "Preparing execution" : currentRunStep?.name || "Agent is working"}</strong><small>run #{run?.id || "…"} · {engine} · {LOAD_LABEL[load] ?? load}</small></div>
+                <div><strong>{run?.status === "queued" ? "Preparing execution" : run?.status === "pausing" ? "Pausing after current call" : run?.status === "paused" ? "Execution paused" : currentRunStep?.name || "Agent is working"}</strong><small>run #{run?.id || "…"} · {engine} · {LOAD_LABEL[load] ?? load}</small></div>
                 <button onClick={() => setMainView("workspace")}>Open workspace</button>
               </div>
               <div className="live-progress"><span style={{ width: `${runProgress}%` }} /></div>
               <div className="live-run-foot">
-                <span>{currentRunStep?.detail || (run?.status === "queued" ? "Waiting for an execution slot" : "Streaming live activity")}</span>
+                <span>{run?.status === "paused" ? "Resume or stop from the Inspector" : currentRunStep?.detail || (run?.status === "queued" ? "Waiting for an execution slot" : "Streaming live activity")}</span>
                 <span>{run?.activity?.length || 0} events · {run?.logs?.length || 0} log lines</span>
               </div>
             </div>
@@ -1048,7 +1128,7 @@ export default function App() {
 
       <InspectorPanel
         mobileOpen={mobilePane === "telemetry"}
-        run={run}
+        run={consoleRun}
         sessionCounts={sessionCounts}
         artifacts={runArtifactFiles}
         agents={agents}
@@ -1057,9 +1137,19 @@ export default function App() {
         onCreateAgent={() => setEditing({})}
         onEditAgent={setEditing}
         onOpenAgentMemory={openAgentMemory}
+        knowledgeCandidates={knowledgeCandidates}
+        knowledgeBusy={knowledgeBusy}
+        knowledgeError={knowledgeError}
+        onAcceptKnowledge={(candidate) => reviewKnowledge(candidate, "accept")}
+        onRejectKnowledge={(candidate) => reviewKnowledge(candidate, "reject")}
         mcpServers={mcpServers}
         health={health}
         onExport={exportBackup}
+        onPauseRun={pauseActiveRun}
+        onResumeRun={resumeActiveRun}
+        onCancelRun={cancelActiveRun}
+        onRetryRun={retryActiveRun}
+        controlBusy={runControlBusy}
         tab={inspectorTab}
         onTabChange={setInspectorTab}
       />

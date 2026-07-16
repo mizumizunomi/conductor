@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import agents, config, history, jobs, mcp, memory, verification, workspace
+from . import agents, config, history, jobs, knowledge, mcp, memory, verification, workspace
 
 _log = logging.getLogger("conductor")
 
@@ -306,6 +306,34 @@ def clear_memory(agent_id: str):
         raise HTTPException(400, str(exc)) from exc
 
 
+# ---- reviewable agent learning ----------------------------------------------
+@app.get("/api/knowledge")
+def list_knowledge(status: str = "pending", agent_id: str | None = None, limit: int = 100):
+    if status not in {"pending", "accepted", "rejected"}:
+        raise HTTPException(400, "invalid knowledge status")
+    return {
+        "candidates": history.list_knowledge_candidates(
+            status=status, agent_id=agent_id, limit=limit
+        )
+    }
+
+
+@app.post("/api/knowledge/{candidate_id}/accept")
+def accept_knowledge(candidate_id: int):
+    try:
+        return knowledge.accept(candidate_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/knowledge/{candidate_id}/reject")
+def reject_knowledge(candidate_id: int):
+    try:
+        return knowledge.reject(candidate_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @app.delete("/api/agents/{agent_id}")
 def delete_agent(agent_id: str):
     existing = agents.get_agent(agent_id)
@@ -418,7 +446,7 @@ def export_backup():
             row["memory"] = ""
         agent_rows.append(row)
     payload = {
-        "schema_version": 2,
+        "schema_version": 3,
         "generated_at": time.time(),
         "conversations": [
             {
@@ -431,6 +459,10 @@ def export_backup():
             for conversation in [*active, *archived]
         ],
         "agents": agent_rows,
+        "knowledge": {
+            status: history.list_knowledge_candidates(status=status, limit=10_000)
+            for status in ("pending", "accepted", "rejected")
+        },
     }
     stamp = time.strftime("%Y%m%d-%H%M%S")
     return Response(
@@ -532,6 +564,42 @@ def cancel_run(run_id: str):
     if not cancelled:
         raise HTTPException(409, "run already finished")
     return {"id": run_id, "status": "cancelling"}
+
+
+@app.post("/api/runs/{run_id}/pause")
+def pause_run(run_id: str):
+    paused = jobs.pause_run(run_id)
+    if paused is None:
+        raise HTTPException(404, "active run not found")
+    if not paused:
+        raise HTTPException(409, "run is not currently running")
+    return jobs.JOBS[run_id].to_dict()
+
+
+@app.post("/api/runs/{run_id}/resume")
+def resume_run(run_id: str):
+    resumed = jobs.resume_run(run_id)
+    if resumed is None:
+        raise HTTPException(404, "active run not found")
+    if not resumed:
+        raise HTTPException(409, "run is not paused")
+    return jobs.JOBS[run_id].to_dict()
+
+
+@app.post("/api/runs/{run_id}/retry")
+def retry_run(run_id: str):
+    source = jobs.JOBS.get(run_id)
+    snapshot = source.to_dict() if source is not None else history.get_job(run_id)
+    if snapshot is None:
+        raise HTTPException(404, "run not found")
+    try:
+        job = jobs.retry_run(snapshot)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    conversation_id = (job.params or {}).get("conversation_id")
+    if conversation_id:
+        history.touch_conversation(conversation_id, time.time())
+    return job.to_dict()
 
 
 @app.get("/api/runs/{run_id}/stream")

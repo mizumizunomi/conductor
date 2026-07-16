@@ -136,9 +136,18 @@ export const addAgentMemory = (id, note) =>
   });
 export const clearAgentMemory = (id) =>
   req(`/api/agents/${id}/memory`, { method: "DELETE" });
+export const listKnowledge = (status = "pending") =>
+  req(`/api/knowledge?status=${encodeURIComponent(status)}`);
+export const acceptKnowledge = (id) =>
+  req(`/api/knowledge/${id}/accept`, { method: "POST" });
+export const rejectKnowledge = (id) =>
+  req(`/api/knowledge/${id}/reject`, { method: "POST" });
 export const listRuns = () => req("/api/runs");
 export const getRun = (id) => req(`/api/runs/${id}`);
 export const cancelRun = (id) => req(`/api/runs/${id}/cancel`, { method: "POST" });
+export const pauseRun = (id) => req(`/api/runs/${id}/pause`, { method: "POST" });
+export const resumeRun = (id) => req(`/api/runs/${id}/resume`, { method: "POST" });
+export const retryRun = (id) => req(`/api/runs/${id}/retry`, { method: "POST" });
 export const getRunHistory = (limit = 100) => req(`/api/runs/history?limit=${limit}`);
 
 export const sendChat = (body) =>

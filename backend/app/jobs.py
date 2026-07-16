@@ -25,7 +25,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import agents, config, engines, history, memory, orchestrator, verification
+from . import agents, config, engines, history, knowledge, memory, orchestrator, verification
 from .procio import ProcessCancelled, popen_stream
 
 _ids = itertools.count(1)
@@ -75,10 +75,11 @@ class Job:
         self.id = str(next(_ids))
         self.type = job_type
         self.params = params
-        self.status = "queued"  # queued | running | done | error | cancelled
+        self.status = "queued"  # queued | running | pausing | paused | done | error | cancelled
         self.logs: list[str] = []
         self.steps: list[dict] = []  # [{name, status, detail}]
         self.activity: list[dict] = []
+        self.plan: Optional[dict] = None
         self._activity_seq = 0
         self.counts: dict = {}  # live tallies for the UI (tokens, cost…)
         self.result: Optional[dict] = None
@@ -87,6 +88,7 @@ class Job:
         self.started_at: Optional[float] = None
         self.finished_at: Optional[float] = None
         self.cancel_event = threading.Event()
+        self.pause_event = threading.Event()
 
     def log(self, line: str) -> None:
         self.logs.append(line)
@@ -96,6 +98,8 @@ class Job:
         """Append one normalized engine event to the live developer timeline."""
         self._activity_seq += 1
         clean = {
+            "schema": "conductor.activity.v1",
+            "id": f"{self.id}:{self._activity_seq}",
             "seq": self._activity_seq,
             "ts": time.time(),
             "kind": str(event.get("kind") or "status"),
@@ -121,9 +125,18 @@ class Job:
         happens to be last when it completes.
         """
         self.steps.append({"name": name, "status": "running", "detail": detail})
+        index = len(self.steps) - 1
         self.log(f"▶ {name}{(' — ' + detail) if detail else ''}")
+        self.add_activity(
+            {
+                "kind": "plan_step",
+                "title": name,
+                "detail": detail,
+                "meta": {"step_index": index, "state": "running"},
+            }
+        )
         self.persist()
-        return len(self.steps) - 1
+        return index
 
     def finish_step(self, detail: str = "", *, index: int = -1) -> None:
         if self.steps:
@@ -132,6 +145,14 @@ class Job:
             if detail:
                 step["detail"] = detail
                 self.log(f"✓ {step['name']} — {detail}")
+            self.add_activity(
+                {
+                    "kind": "plan_step",
+                    "title": step["name"],
+                    "detail": step.get("detail") or "",
+                    "meta": {"step_index": index % len(self.steps), "state": "done"},
+                }
+            )
         self.persist()
 
     def fail_step(self, detail: str = "", *, index: int = -1) -> None:
@@ -139,7 +160,33 @@ class Job:
             step = self.steps[index]
             step["status"] = "error"
             step["detail"] = detail
+            self.add_activity(
+                {
+                    "kind": "plan_step",
+                    "title": step["name"],
+                    "detail": detail,
+                    "meta": {"step_index": index % len(self.steps), "state": "error"},
+                }
+            )
         self.log(f"✗ {detail}")
+        self.persist()
+
+    def set_plan(self, plan: dict | None) -> None:
+        """Expose the validated orchestration graph without provider internals."""
+        plan = plan or {}
+        self.plan = {
+            "direct": bool(plan.get("direct")),
+            "reasoning": str(plan.get("reasoning") or "")[:4_000],
+            "steps": [
+                {
+                    "id": str(step.get("id") or ""),
+                    "agent": str(step.get("agent") or ""),
+                    "task": str(step.get("task") or "")[:2_000],
+                    "depends_on": [str(dep) for dep in step.get("depends_on") or []],
+                }
+                for step in plan.get("steps") or []
+            ],
+        }
         self.persist()
 
     def set_count(self, key: str, value) -> None:
@@ -177,7 +224,7 @@ class Job:
         return metrics
 
     def cancel(self) -> bool:
-        if self.status not in ("queued", "running"):
+        if self.status not in ("queued", "running", "pausing", "paused"):
             return False
         self.cancel_event.set()
         self.log("■ отмена запрошена пользователем")
@@ -195,6 +242,64 @@ class Job:
             _emit_finished(self)
         return True
 
+    def pause(self) -> bool:
+        """Request a cooperative pause after the current external call."""
+        if self.status != "running":
+            return False
+        self.pause_event.set()
+        self.status = "pausing"
+        self.add_activity(
+            {
+                "kind": "control",
+                "title": "Pause requested",
+                "detail": "The run will pause after the current agent or tool call.",
+                "phase": "control",
+                "meta": {"state": "pausing"},
+            }
+        )
+        self.persist()
+        return True
+
+    def resume(self) -> bool:
+        if self.status not in ("pausing", "paused"):
+            return False
+        self.pause_event.clear()
+        self.status = "running"
+        self.add_activity(
+            {
+                "kind": "control",
+                "title": "Run resumed",
+                "detail": "Execution checkpoints are open.",
+                "phase": "control",
+                "meta": {"state": "running"},
+            }
+        )
+        self.persist()
+        return True
+
+    async def checkpoint(self, label: str) -> None:
+        """Wait at a safe orchestration boundary while pause is requested."""
+        if not self.pause_event.is_set():
+            return
+        self.status = "paused"
+        self.add_activity(
+            {
+                "kind": "control",
+                "title": "Run paused",
+                "detail": label,
+                "phase": "control",
+                "meta": {"state": "paused", "checkpoint": label},
+            }
+        )
+        self.persist()
+        while self.pause_event.is_set():
+            if self.cancel_event.is_set():
+                raise ProcessCancelled("run cancelled by user")
+            await asyncio.sleep(0.1)
+        if self.status == "paused":
+            self.status = "running"
+            self.persist()
+
     def persist(self) -> None:
         history.upsert_job(self)
 
@@ -207,6 +312,7 @@ class Job:
             "logs": self.logs,
             "steps": self.steps,
             "activity": self.activity,
+            "plan": self.plan,
             "counts": self.counts,
             "result": self.result,
             "error": self.error,
@@ -214,6 +320,7 @@ class Job:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "cancel_requested": self.cancel_event.is_set(),
+            "pause_requested": self.pause_event.is_set(),
         }
 
 
@@ -231,6 +338,39 @@ def cancel_run(job_id: str) -> bool | None:
     if job is None:
         return None
     return job.cancel()
+
+
+def pause_run(job_id: str) -> bool | None:
+    job = JOBS.get(job_id)
+    if job is None:
+        return None
+    return job.pause()
+
+
+def resume_run(job_id: str) -> bool | None:
+    job = JOBS.get(job_id)
+    if job is None:
+        return None
+    return job.resume()
+
+
+def retry_run(source: dict) -> Job:
+    """Clone a terminal run with an explicit provenance link."""
+    if source.get("status") not in ("done", "error", "cancelled"):
+        raise ValueError("only a finished run can be retried")
+    params = dict(source.get("params") or {})
+    params["retry_of"] = str(source.get("id") or "")
+    job = enqueue(str(source.get("type") or "chat"), params)
+    job.add_activity(
+        {
+            "kind": "control",
+            "title": "Retry scheduled",
+            "detail": f"Cloned from run #{source.get('id')}",
+            "phase": "queue",
+            "meta": {"retry_of": str(source.get("id") or "")},
+        }
+    )
+    return job
 
 
 def start_worker() -> None:
@@ -279,6 +419,22 @@ async def _worker_loop() -> None:
             job.log(traceback.format_exc())
         finally:
             job.finished_at = time.time()
+            if job.status == "done":
+                try:
+                    proposals = await asyncio.to_thread(knowledge.capture_from_run, job.to_dict())
+                    if proposals:
+                        job.set_count("knowledge_candidates", len(proposals))
+                        job.add_activity(
+                            {
+                                "kind": "knowledge",
+                                "title": "Learning proposals ready",
+                                "detail": f"{len(proposals)} candidate(s) await review",
+                                "phase": "learning",
+                                "meta": {"count": len(proposals), "state": "pending"},
+                            }
+                        )
+                except Exception as exc:  # learning must never turn a good run into a failure
+                    job.log(f"[knowledge] capture skipped: {type(exc).__name__}: {exc}")
             job.add_activity(
                 {
                     "kind": "error" if job.status == "error" else "status",
@@ -447,6 +603,7 @@ def _git_artifact_delta(before: dict, after: dict) -> dict | None:
 
 async def _run_job(job: Job) -> dict:
     """Dispatch by job type. New orchestration types plug in here."""
+    await job.checkpoint("before dispatch")
     if job.type == "chat":
         return await _run_chat(job)
     if job.type == "orchestrate":
@@ -503,6 +660,7 @@ async def _run_verify(job: Job) -> dict:
         )
         raise
 
+    await job.checkpoint("after verification command")
     output = "\n".join(lines)
     tail = output[-12_000:]
     ok = returncode == 0
@@ -549,9 +707,14 @@ async def _run_one_step(
     caller) — a step must never see the output of a step it does not depend on,
     since under parallel execution that other step may not exist yet.
     """
+    await job.checkpoint(f"before step {step['id']}")
     definition = by_id[step["agent"]]
     step_engine = definition.get("engine") or "claude"
     idx = job.start_step(label, detail=f"{step_engine} · {step['task'][:60]}")
+    job.steps[idx]["plan_step_id"] = step["id"]
+    job.steps[idx]["agent"] = step["agent"]
+    job.steps[idx]["engine"] = step_engine
+    job.persist()
 
     prompt = orchestrator.build_step_prompt(task, step, prior)
     system_prompt = _system_prompt_for(definition)
@@ -612,6 +775,7 @@ async def _run_one_step(
         if guard_mode != "read-only":
             after = await asyncio.to_thread(_git_snapshot, p.get("cwd"))
             artifact = _git_artifact_delta(before, after)
+    await job.checkpoint(f"after step {step['id']}")
     _raise_if_cancelled(result)
     metrics = job.add_usage(result, step_engine)
     output = result.get("full_text") or result.get("result") or ""
@@ -623,8 +787,6 @@ async def _run_one_step(
         job.fail_step(f"{definition['name']}: {str(output)[:80]}", index=idx)
     else:
         job.finish_step("ok", index=idx)
-    job.steps[idx]["agent"] = step["agent"]
-    job.steps[idx]["engine"] = step_engine
     job.steps[idx]["metrics"] = metrics
     if artifact:
         job.steps[idx]["artifacts"] = artifact
@@ -669,6 +831,7 @@ async def _run_plan_dag(
         return f"{position[step['id']]}/{total} · {by_id[step['agent']]['name']}"
 
     while remaining:
+        await job.checkpoint("between execution waves")
         wave = [s for s in remaining if all(d in done for d in s["depends_on"])]
         if not wave:
             # Cannot happen given _validate_plan's earlier-only dependency
@@ -721,6 +884,7 @@ async def _verify_results(
     does not discard the output (the agent may still be right and the verifier
     wrong); it is annotated so synthesis and Roman both see the doubt.
     """
+    await job.checkpoint("before verification")
     by_step_id = {s["id"]: s for s in steps}
     idx = job.start_step("верификация", detail=f"{len(results)} результат(ов)")
     checks = await asyncio.gather(
@@ -740,6 +904,7 @@ async def _verify_results(
             if not r["is_error"] and r["output"]
         )
     )
+    await job.checkpoint("after verification")
     for check in checks:
         _raise_if_cancelled(check)
         job.add_usage(check, engine)
@@ -803,7 +968,9 @@ async def _run_orchestrate(job: Job) -> dict:
         on_event=_event_sink(job, engine, agent="orchestrator", phase="planning"),
         cancel_event=job.cancel_event,
     )
+    job.set_plan(plan)
     job.add_usage({"usage": plan.get("usage") or {}}, engine)
+    await job.checkpoint("after planning")
 
     # Direct path: the orchestrator answered itself (simple task, or no fitting
     # agent). Its answer is the result — no agent windows open. This is the
@@ -861,6 +1028,7 @@ async def _run_orchestrate(job: Job) -> dict:
         )
     else:
         job.start_step("сборка ответа", detail=engine)
+        await job.checkpoint("before synthesis")
         synth = await engines.run(
             engine,
             orchestrator.build_synthesis_prompt(task, results),
@@ -996,6 +1164,7 @@ async def _run_chat(job: Job) -> dict:
         if guard_mode != "read-only":
             after = await asyncio.to_thread(_git_snapshot, p.get("cwd"))
             artifact = _git_artifact_delta(before, after)
+    await job.checkpoint("after agent call")
     _raise_if_cancelled(result)
     # Surface token usage in the UI counts panel when the engine reports it.
     job.add_usage(result, engine)

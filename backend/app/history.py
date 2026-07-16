@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     logs TEXT,
     steps TEXT,
     activity TEXT,
+    plan TEXT,
     counts TEXT,
     result TEXT,
     error TEXT,
@@ -60,6 +61,23 @@ CREATE TABLE IF NOT EXISTS conversations (
     pinned INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at);
+
+CREATE TABLE IF NOT EXISTS knowledge_candidates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at REAL NOT NULL,
+    reviewed_at REAL,
+    UNIQUE(run_id, agent_id)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_status_created
+ON knowledge_candidates(status, created_at DESC);
 """
 
 
@@ -86,6 +104,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE jobs ADD COLUMN conversation_id TEXT")
         if "activity" not in cols:
             conn.execute("ALTER TABLE jobs ADD COLUMN activity TEXT")
+        if "plan" not in cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN plan TEXT")
         # Safe for both paths: new DB (column from CREATE TABLE) and migrated DB.
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_conversation "
@@ -136,14 +156,15 @@ def upsert_job(job: Any) -> None:
     with _connect() as conn:
         conn.execute(
             """
-            INSERT INTO jobs (id, type, params, status, logs, steps, activity, counts, result,
+            INSERT INTO jobs (id, type, params, status, logs, steps, activity, plan, counts, result,
                               error, created_at, started_at, finished_at, conversation_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 status=excluded.status,
                 logs=excluded.logs,
                 steps=excluded.steps,
                 activity=excluded.activity,
+                plan=excluded.plan,
                 counts=excluded.counts,
                 result=excluded.result,
                 error=excluded.error,
@@ -159,6 +180,7 @@ def upsert_job(job: Any) -> None:
                 json.dumps(snap["logs"]),
                 json.dumps(snap["steps"]),
                 json.dumps(snap["activity"]),
+                json.dumps(snap["plan"]),
                 json.dumps(snap["counts"]),
                 json.dumps(snap["result"]),
                 snap["error"],
@@ -178,6 +200,94 @@ def add_event(job_id: str, kind: str, message: str) -> None:
         )
 
 
+def _knowledge_row(row: sqlite3.Row | None) -> Optional[dict]:
+    if row is None:
+        return None
+    return {
+        "id": row["id"],
+        "run_id": row["run_id"],
+        "agent_id": row["agent_id"],
+        "kind": row["kind"],
+        "title": row["title"],
+        "content": row["content"],
+        "evidence": json.loads(row["evidence"] or "[]"),
+        "confidence": row["confidence"],
+        "status": row["status"],
+        "created_at": row["created_at"],
+        "reviewed_at": row["reviewed_at"],
+    }
+
+
+def create_knowledge_candidate(candidate: dict) -> dict:
+    """Insert one learning proposal per run/agent and return the durable row."""
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO knowledge_candidates
+                (run_id, agent_id, kind, title, content, evidence, confidence, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+            """,
+            (
+                candidate["run_id"],
+                candidate["agent_id"],
+                candidate["kind"],
+                candidate["title"],
+                candidate["content"],
+                json.dumps(candidate.get("evidence") or []),
+                float(candidate.get("confidence") or 0),
+                time.time(),
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM knowledge_candidates WHERE run_id=? AND agent_id=?",
+            (candidate["run_id"], candidate["agent_id"]),
+        ).fetchone()
+    return _knowledge_row(row) or {}
+
+
+def get_knowledge_candidate(candidate_id: int) -> Optional[dict]:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM knowledge_candidates WHERE id=?", (candidate_id,)
+        ).fetchone()
+    return _knowledge_row(row)
+
+
+def list_knowledge_candidates(
+    *, status: str = "pending", agent_id: str | None = None, limit: int = 100
+) -> list[dict]:
+    clauses = ["status = ?"]
+    params: list[Any] = [status]
+    if agent_id:
+        clauses.append("agent_id = ?")
+        params.append(agent_id)
+    params.append(max(1, min(int(limit), 500)))
+    with _connect() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM knowledge_candidates WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at DESC LIMIT ?",
+            params,
+        ).fetchall()
+    return [_knowledge_row(row) or {} for row in rows]
+
+
+def review_knowledge_candidate(candidate_id: int, status: str) -> dict:
+    if status not in {"accepted", "rejected"}:
+        raise ValueError("invalid knowledge review status")
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE knowledge_candidates SET status=?, reviewed_at=? WHERE id=?",
+            (status, time.time(), candidate_id),
+        )
+        row = conn.execute(
+            "SELECT * FROM knowledge_candidates WHERE id=?", (candidate_id,)
+        ).fetchone()
+    result = _knowledge_row(row)
+    if result is None:
+        raise ValueError("knowledge candidate not found")
+    return result
+
+
 def get_job(job_id: str) -> Optional[dict]:
     with _connect() as conn:
         row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -191,6 +301,7 @@ def get_job(job_id: str) -> Optional[dict]:
         "logs": json.loads(row["logs"] or "[]"),
         "steps": json.loads(row["steps"] or "[]"),
         "activity": json.loads(row["activity"] or "[]"),
+        "plan": json.loads(row["plan"] or "null"),
         "counts": json.loads(row["counts"] or "{}"),
         "result": json.loads(row["result"] or "null"),
         "error": row["error"],

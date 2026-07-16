@@ -11,6 +11,7 @@ POST /api/chat
      -> auto: planner -> dependency DAG -> optional Ultracode verification -> synthesis
   -> persist snapshots/events in SQLite
   -> stream complete snapshots over SSE
+  -> successful specialist output -> bounded knowledge proposal -> human review -> agent memory
 
 GET/POST /api/verification
   -> discover an allowlisted project check id
@@ -39,7 +40,7 @@ The planner, verifier, and synthesis calls are always non-writing. Specialist wr
 |---|---|---|
 | Agent definitions/policy | `agents/*.md` | versioned |
 | Agent notes | `agents/memory/*.md` | ignored runtime state |
-| Conversations, runs, events, telemetry | `backend/conductor.db` | ignored runtime state |
+| Conversations, runs, events, telemetry, learning proposals | `backend/conductor.db` | ignored runtime state |
 | Attachments | `backend/uploads/` | ignored, cleaned after 30 days |
 | Portable backup | browser-downloaded JSON | outside repo |
 
@@ -47,10 +48,11 @@ Run history is retained for 90 days. Conversations remain even when their old ru
 
 ## Observability and artifacts
 
-Each run snapshot contains status, timestamps, logs, steps, normalized activity, usage counters, error,
-and result. Claude/Codex protocol events are converted at the runner boundary into a stable activity
+Each run snapshot contains status, timestamps, logs, steps, the validated orchestration plan, normalized
+activity, usage counters, error, and result. Claude/Codex protocol events are converted at the runner boundary into a stable activity
 contract (`status`, `message`, `reasoning`, `tool`, `tool_result`, `command`, `file`, `error`) before they
-reach React. Every event carries engine, agent, orchestration phase, sequence and timestamp. The raw CLI
+reach React. Every event has schema `conductor.activity.v1` and carries a stable id, engine, agent,
+orchestration phase, sequence and timestamp. The raw CLI
 protocol is not a frontend dependency.
 
 Each model call contributes to aggregate input/output token and cost counters when the CLI reports them. Missing cost is left missing rather than estimated.
@@ -82,7 +84,7 @@ per-workspace writer lock and process-tree timeout. Its stdout is visible in the
 ### Product shell
 
 The React shell keeps the execution data model unchanged but separates navigation concerns: threads on
-the left, Chat/Workspace in the center, and a tabbed Run/Agents/System Inspector on the right. Both side
+the left, Chat/Workspace in the center, and a tabbed Run/Agents/Learn/System Inspector on the right. Both side
 panes collapse without unmounting active job subscriptions; their preferences stay browser-local. The
 command palette indexes local actions, loaded threads and the agent registry - it performs existing UI
 actions and never adds a generic command-execution path.
@@ -91,9 +93,21 @@ actions and never adds a generic command-execution path.
 and `commandPaletteState.js` keeps search/index bounds testable without a browser renderer. Provider events,
 SSE ownership and write permissions remain in their existing layers.
 
-## Cancellation
+## Run control
 
 `POST /api/runs/{id}/cancel` sets a thread-safe event shared by the queue, job, engine wrapper, and subprocess runner. A queued run becomes terminal immediately. A running run kills the CLI process tree and ends as `cancelled`; SSE treats it as a terminal state.
+
+`pause` is deliberately cooperative rather than pretending that a provider CLI can be safely frozen mid-call.
+The request moves the run through `pausing` to `paused` at the next checkpoint between planning, specialist
+steps, verification, synthesis, or the end of a direct call. `resume` opens the same checkpoint. `retry`
+accepts only terminal snapshots, clones their parameters and stores `retry_of` on the new run.
+
+## Reviewable agent learning
+
+`knowledge.py` derives at most one idempotent proposal per successful run/agent. A proposal contains a
+bounded objective, outcome, run id, changed-file evidence and confidence; obvious secret-bearing text is
+skipped. Candidates stay in SQLite with `pending`, `accepted`, or `rejected` status. Accepting appends a
+dated note through the existing bounded memory module. There is no direct generated-output-to-prompt path.
 
 ## Recovery
 
@@ -107,5 +121,6 @@ SSE ownership and write permissions remain in their existing layers.
 
 - Single trusted local user; there is no authentication layer.
 - CLI reasoning traces are not exposed by the current headless protocols.
-- Semantic/RAG memory is not enabled. Curated bounded notes are safer until there is enough real corpus and retrieval evaluation data.
+- Semantic/RAG retrieval is not enabled. The current automated layer is structured, bounded and review-gated;
+  vector retrieval waits for a real corpus and evaluation set.
 - Automatic worktree/merge/push is not enabled. Writes are serialized, and repository-changing Git operations remain explicit user decisions.

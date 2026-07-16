@@ -65,7 +65,9 @@ def test_verification_job_streams_output_and_reports_exit_code(project, monkeypa
     assert result["is_error"] is False
     assert "verification passed" in result["full_text"]
     assert job.steps[0]["status"] == "done"
-    assert [event["kind"] for event in job.activity] == ["command", "tool_result"]
+    assert [event["kind"] for event in job.activity] == [
+        "plan_step", "command", "plan_step", "tool_result"
+    ]
 
 
 def test_verification_job_marks_nonzero_exit_as_failure(project, monkeypatch):

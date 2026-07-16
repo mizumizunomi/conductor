@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from app import agents, claude_runner, codex_runner, config, engines, history, jobs, orchestrator, procio
+from app import agents, claude_runner, codex_runner, config, engines, history, jobs, knowledge, memory, orchestrator, procio
 
 
 @pytest.fixture(autouse=True)
@@ -121,6 +121,116 @@ def test_normalized_activity_is_persisted_with_run():
     assert saved["activity"][0]["kind"] == "command"
     assert saved["activity"][0]["title"] == "npm test"
     assert saved["activity"][0]["engine"] == "codex"
+    assert saved["activity"][0]["schema"] == "conductor.activity.v1"
+    assert saved["activity"][0]["id"] == f"{job.id}:1"
+
+
+def test_validated_plan_is_exposed_and_persisted():
+    job = jobs.Job("orchestrate", {})
+    job.set_plan(
+        {
+            "direct": False,
+            "reasoning": "Delegate implementation after analysis.",
+            "steps": [
+                {
+                    "id": "build",
+                    "agent": "code-executor",
+                    "task": "Implement the change",
+                    "depends_on": ["audit"],
+                }
+            ],
+            "provider_private_field": "not exposed",
+        }
+    )
+    saved = history.get_job(job.id)
+    assert saved["plan"]["steps"][0]["agent"] == "code-executor"
+    assert saved["plan"]["steps"][0]["depends_on"] == ["audit"]
+    assert "provider_private_field" not in saved["plan"]
+
+
+def test_run_pause_is_cooperative_and_resumable():
+    async def scenario():
+        job = jobs.Job("orchestrate", {})
+        job.status = "running"
+        assert job.pause() is True
+        waiter = asyncio.create_task(job.checkpoint("between steps"))
+        await asyncio.sleep(0.12)
+        assert job.status == "paused"
+        assert job.resume() is True
+        await waiter
+        assert job.status == "running"
+        assert [event["title"] for event in job.activity] == [
+            "Pause requested", "Run paused", "Run resumed"
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_terminal_run_can_be_retried_with_provenance():
+    source = jobs.Job("chat", {"prompt": "fix it", "conversation_id": "thread"})
+    source.status = "error"
+    source.error = "failed"
+    clone = jobs.retry_run(source.to_dict())
+    assert clone.id != source.id
+    assert clone.status == "queued"
+    assert clone.params["retry_of"] == source.id
+    assert clone.params["prompt"] == "fix it"
+    assert clone.activity[0]["meta"]["retry_of"] == source.id
+
+
+def test_successful_agent_run_creates_one_reviewable_learning(monkeypatch):
+    monkeypatch.setattr(agents, "list_agents", lambda: [{"id": "executor"}])
+    snapshot = {
+        "id": "77",
+        "status": "done",
+        "params": {"agent": "executor", "prompt": "Implement stable retry handling"},
+        "result": {
+            "full_text": "Added bounded retry handling and verified the behavior with focused tests.",
+            "artifacts": {"changed_files": ["app/retry.py", "tests/test_retry.py"]},
+        },
+    }
+    first = knowledge.capture_from_run(snapshot)
+    second = knowledge.capture_from_run(snapshot)
+    pending = history.list_knowledge_candidates()
+    assert len(first) == 1
+    assert len(second) == 1
+    assert len(pending) == 1
+    assert pending[0]["agent_id"] == "executor"
+    assert pending[0]["evidence"][0] == "run #77"
+    assert pending[0]["confidence"] == 0.72
+
+
+def test_accepted_learning_reaches_agent_memory_only_after_review(monkeypatch):
+    candidate = history.create_knowledge_candidate(
+        {
+            "run_id": "88",
+            "agent_id": "executor",
+            "kind": "experience",
+            "title": "Verified implementation",
+            "content": "Objective: ship it\nOutcome: tests passed",
+            "evidence": ["run #88"],
+            "confidence": 0.72,
+        }
+    )
+    written = {}
+    monkeypatch.setattr(agents, "get_agent", lambda agent_id: {"id": agent_id})
+    monkeypatch.setattr(memory, "append", lambda agent_id, note: written.update(agent=agent_id, note=note))
+    reviewed = knowledge.accept(candidate["id"])
+    assert reviewed["status"] == "accepted"
+    assert written["agent"] == "executor"
+    assert "run #88" in written["note"]
+
+
+def test_sensitive_run_is_not_proposed_as_agent_memory(monkeypatch):
+    monkeypatch.setattr(agents, "list_agents", lambda: [{"id": "executor"}])
+    snapshot = {
+        "id": "99",
+        "status": "done",
+        "params": {"agent": "executor", "prompt": "Store this API key safely"},
+        "result": {"full_text": "The secret was configured and the integration now works correctly."},
+    }
+    assert knowledge.capture_from_run(snapshot) == []
+    assert history.list_knowledge_candidates() == []
 
 
 def test_claude_events_normalize_messages_and_tool_calls():
