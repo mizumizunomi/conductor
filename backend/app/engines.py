@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Optional
 
 from . import claude_runner, codex_runner, config
-from .procio import LogSink, ProcessCancelled
+from .procio import EventSink, LogSink, ProcessCancelled
 
 # The two engines Conductor drives.
 ENGINES = ("claude", "codex")
@@ -63,6 +63,7 @@ async def run(
     prompt: str,
     *,
     on_log: Optional[LogSink] = None,
+    on_event: Optional[EventSink] = None,
     model: Optional[str] = None,
     load: str = config.LOAD_DEFAULT,
     speed: str = config.SPEED_DEFAULT,
@@ -82,7 +83,7 @@ async def run(
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             result = await _run_once(
-                engine, prompt, on_log=on_log, model=model, load=load,
+                engine, prompt, on_log=on_log, on_event=on_event, model=model, load=load,
                 speed=speed, timeout_sec=timeout_sec,
                 visible_console=visible_console, **extra,
             )
@@ -100,6 +101,14 @@ async def run(
             }
             if attempt < MAX_ATTEMPTS and on_log:
                 on_log(f"⟳ таймаут, попытка {attempt + 1}/{MAX_ATTEMPTS}")
+            if attempt < MAX_ATTEMPTS and on_event:
+                on_event(
+                    {
+                        "kind": "status",
+                        "title": "Retry after timeout",
+                        "detail": f"attempt {attempt + 1}/{MAX_ATTEMPTS}",
+                    }
+                )
             if attempt < MAX_ATTEMPTS:
                 continue
             return last
@@ -109,6 +118,14 @@ async def run(
         last = result
         if on_log:
             on_log(f"⟳ пустой ответ, попытка {attempt + 1}/{MAX_ATTEMPTS}")
+        if on_event:
+            on_event(
+                {
+                    "kind": "status",
+                    "title": "Retry after empty response",
+                    "detail": f"attempt {attempt + 1}/{MAX_ATTEMPTS}",
+                }
+            )
     return last
 
 
@@ -117,6 +134,7 @@ async def _run_once(
     prompt: str,
     *,
     on_log: Optional[LogSink] = None,
+    on_event: Optional[EventSink] = None,
     model: Optional[str] = None,
     load: str = config.LOAD_DEFAULT,
     speed: str = config.SPEED_DEFAULT,
@@ -131,6 +149,7 @@ async def _run_once(
         return await codex_runner.run_codex(
             prompt,
             on_log=on_log,
+            on_event=on_event,
             model=model or config.CODEX_DEFAULT_MODEL,
             effort=effort,
             service_tier=resolve_speed(engine, speed),
@@ -152,6 +171,7 @@ async def _run_once(
     return await claude_runner.run_claude(
         prompt,
         on_log=on_log,
+        on_event=on_event,
         model=model or config.CLAUDE_DEFAULT_MODEL,
         effort=effort,
         max_budget_usd=config.DEFAULT_MAX_BUDGET_USD,

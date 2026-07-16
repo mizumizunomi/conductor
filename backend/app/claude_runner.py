@@ -17,13 +17,14 @@ import threading
 from typing import Optional
 
 from . import config
-from .procio import LogSink, popen_stream
+from .procio import EventSink, LogSink, popen_stream
 
 
 async def run_claude(
     prompt: str,
     *,
     on_log: Optional[LogSink] = None,
+    on_event: Optional[EventSink] = None,
     model: str = config.CLAUDE_DEFAULT_MODEL,   # "sonnet" | "opus" (or a full id)
     effort: Optional[str] = None,                # "low" | "medium" | "high" | "max"
     permission_mode: str = "acceptEdits",
@@ -93,7 +94,7 @@ async def run_claude(
             if on_log:
                 on_log(line)
             return
-        _handle_event(event, assistant_text, on_log)
+        _handle_event(event, assistant_text, on_log, on_event)
         if event.get("type") == "result":
             final_result.update(event)
 
@@ -129,16 +130,77 @@ async def run_claude(
     return final_result
 
 
-def _handle_event(event: dict, assistant_text: list[str], on_log: Optional[LogSink]) -> None:
+def _detail(value, limit: int = 12_000) -> str:
+    if isinstance(value, str):
+        text = value
+    else:
+        text = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+    return text[:limit]
+
+
+def _handle_event(
+    event: dict,
+    assistant_text: list[str],
+    on_log: Optional[LogSink],
+    on_event: Optional[EventSink] = None,
+) -> None:
     etype = event.get("type")
-    if etype == "assistant":
+    if etype == "system" and on_event:
+        on_event(
+            {
+                "kind": "status",
+                "title": "Claude session started",
+                "detail": str(event.get("subtype") or event.get("model") or "ready"),
+                "meta": {"session_id": event.get("session_id")},
+            }
+        )
+    elif etype == "assistant":
         for block in event.get("message", {}).get("content", []):
             if block.get("type") == "text" and block.get("text"):
                 assistant_text.append(block["text"])
                 if on_log:
                     on_log(block["text"])
+                if on_event:
+                    on_event({"kind": "message", "title": "Claude response", "detail": block["text"]})
             elif block.get("type") == "tool_use":
                 if on_log:
                     on_log(f"→ tool: {block.get('name')}")
-    elif etype == "result" and on_log:
-        on_log(f"✓ done ({event.get('subtype', 'ok')})")
+                if on_event:
+                    on_event(
+                        {
+                            "kind": "tool",
+                            "title": str(block.get("name") or "Tool call"),
+                            "detail": _detail(block.get("input") or {}),
+                            "meta": {"tool_id": block.get("id")},
+                        }
+                    )
+    elif etype == "user":
+        for block in event.get("message", {}).get("content", []):
+            if block.get("type") != "tool_result" or not on_event:
+                continue
+            on_event(
+                {
+                    "kind": "tool_result",
+                    "title": "Tool result",
+                    "detail": _detail(block.get("content") or ""),
+                    "meta": {
+                        "tool_id": block.get("tool_use_id"),
+                        "is_error": bool(block.get("is_error")),
+                    },
+                }
+            )
+    elif etype == "result":
+        if on_log:
+            on_log(f"✓ done ({event.get('subtype', 'ok')})")
+        if on_event:
+            on_event(
+                {
+                    "kind": "error" if event.get("is_error") else "status",
+                    "title": "Claude failed" if event.get("is_error") else "Claude completed",
+                    "detail": str(event.get("subtype") or "done"),
+                    "meta": {
+                        "duration_ms": event.get("duration_ms"),
+                        "total_cost_usd": event.get("total_cost_usd"),
+                    },
+                }
+            )

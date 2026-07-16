@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import agents, config, history, jobs, mcp, memory
+from . import agents, config, history, jobs, mcp, memory, workspace
 
 _log = logging.getLogger("conductor")
 
@@ -138,6 +138,38 @@ def capabilities():
 def list_workspaces():
     """Folders Roman can scope a run to — the workspace picker's options."""
     return {"workspaces": config.list_workspaces()}
+
+
+@app.get("/api/workspace/tree")
+def workspace_tree(cwd: str | None = None, path: str | None = None):
+    try:
+        return workspace.list_directory(cwd, path)
+    except workspace.WorkspaceError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/workspace/file")
+def workspace_file(cwd: str | None = None, path: str = ""):
+    try:
+        return workspace.read_file(cwd, path)
+    except workspace.WorkspaceError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/workspace/status")
+def workspace_status(cwd: str | None = None):
+    try:
+        return workspace.git_status(cwd)
+    except workspace.WorkspaceError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/workspace/diff")
+def workspace_diff(cwd: str | None = None, path: str | None = None):
+    try:
+        return workspace.git_diff(cwd, path)
+    except workspace.WorkspaceError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 # ---- MCP servers the engines can reach (Phase 12) ---------------------------
@@ -346,10 +378,16 @@ def export_backup():
             row["memory"] = ""
         agent_rows.append(row)
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at": time.time(),
         "conversations": [
-            {**conversation, "runs": history.conversation_runs(conversation["id"], limit=10_000)}
+            {
+                **conversation,
+                "runs": [
+                    history.get_job(run["id"]) or run
+                    for run in history.conversation_runs(conversation["id"], limit=10_000)
+                ],
+            }
             for conversation in [*active, *archived]
         ],
         "agents": agent_rows,
@@ -467,7 +505,13 @@ async def stream_run(run_id: str):
         last = None
         while True:
             snap = job.to_dict()
-            sig = (snap["status"], len(snap["logs"]), len(snap["steps"]), json.dumps(snap["counts"]))
+            sig = (
+                snap["status"],
+                len(snap["logs"]),
+                len(snap["steps"]),
+                snap["activity"][-1]["seq"] if snap["activity"] else 0,
+                json.dumps(snap["counts"]),
+            )
             if sig != last:
                 last = sig
                 yield f"data: {json.dumps(snap)}\n\n"

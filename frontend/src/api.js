@@ -21,6 +21,22 @@ export const getCapabilities = () => req("/api/capabilities");
 export const getWorkspaces = () => req("/api/workspaces");
 export const getMcpServers = () => req("/api/mcp");
 
+function workspaceQuery(cwd, path) {
+  const query = new URLSearchParams();
+  if (cwd) query.set("cwd", cwd);
+  if (path != null && path !== "") query.set("path", path);
+  return query.toString();
+}
+
+export const getWorkspaceTree = (cwd, path = "") =>
+  req(`/api/workspace/tree?${workspaceQuery(cwd, path)}`);
+export const getWorkspaceFile = (cwd, path) =>
+  req(`/api/workspace/file?${workspaceQuery(cwd, path)}`);
+export const getWorkspaceStatus = (cwd) =>
+  req(`/api/workspace/status?${workspaceQuery(cwd)}`);
+export const getWorkspaceDiff = (cwd, path = "") =>
+  req(`/api/workspace/diff?${workspaceQuery(cwd, path)}`);
+
 export async function downloadBackup() {
   const res = await fetch("/api/export");
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);

@@ -15,6 +15,7 @@ test("sumCounts accumulates numeric orchestration telemetry", () => {
 test("runsToMessages preserves cancelled runs as visible errors", () => {
   const messages = runsToMessages([
     {
+      id: "42",
       status: "cancelled",
       params: { prompt: "stop this", engine: "claude" },
       error: "run cancelled by user",
@@ -23,6 +24,7 @@ test("runsToMessages preserves cancelled runs as visible errors", () => {
   assert.equal(messages.length, 2);
   assert.equal(messages[1].role, "error");
   assert.equal(messages[1].text, "run cancelled by user");
+  assert.equal(messages[1].meta.runId, "42");
 });
 
 test("isRunning is scoped to active statuses", () => {

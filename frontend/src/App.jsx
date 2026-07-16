@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "./api.js";
 import AgentForm from "./AgentForm.jsx";
 import Markdown from "./Markdown.jsx";
+import WorkspaceConsole from "./WorkspaceConsole.jsx";
 import { isRunning, runsToMessages, sumCounts } from "./runState.js";
 
 // UI labels for the load dial. The backend owns the real level list
@@ -27,6 +28,8 @@ export default function App() {
   const [bootError, setBootError] = useState(null);
 
   const [messages, setMessages] = useState([]);
+  const [mainView, setMainView] = useState("chat");
+  const [inspectedRun, setInspectedRun] = useState(null);
   const [prompt, setPrompt] = useState("");
   const [engine, setEngine] = useState("claude");
   const [model, setModel] = useState("sonnet");
@@ -72,6 +75,7 @@ export default function App() {
   const loadLevels = caps?.load_levels ?? ["low", "medium", "high", "ultracode"];
   const load = loadLevels[loadIdx] ?? "high";
   const run = activeConv ? runsByConv[activeConv] : null;
+  const consoleRun = run || inspectedRun;
   const busy = submitting || isRunning(run);
   const anyBusy = Object.values(runsByConv).some(isRunning);
 
@@ -79,12 +83,15 @@ export default function App() {
     activeConvRef.current = activeConv;
   }, [activeConv]);
 
-  // ---- hotkeys: Ctrl/Cmd+K focuses the composer, Escape closes the agent form ----
+  // ---- hotkeys: composer, Workspace Console, and dismissible layers ----
   useEffect(() => {
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         promptRef.current?.focus();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        setMainView((view) => view === "chat" ? "workspace" : "chat");
       } else if (e.key === "Escape") {
         setEditing(null);
         setMemoryAgent(null);
@@ -214,10 +221,16 @@ export default function App() {
     setMobilePane(null);
     setActiveConv(id);
     activeConvRef.current = id;
+    setInspectedRun(null);
     try {
       const { runs } = await api.getConversation(id);
       setMessages(runsToMessages(runs));
       setSessionCounts(sumCounts({}, (runs || []).map((r) => r.counts)));
+      const latest = (runs || []).at(-1);
+      if (latest) {
+        const detail = await api.getRun(latest.id).catch(() => latest);
+        if (activeConvRef.current === id) setInspectedRun(detail);
+      }
     } catch {
       setMessages([]);
     }
@@ -231,6 +244,7 @@ export default function App() {
     setActiveConv(null);
     activeConvRef.current = null;
     setMessages([]);
+    setInspectedRun(null);
     setSessionCounts({});
     setPrompt("");
   };
@@ -251,6 +265,7 @@ export default function App() {
       setActiveConv(null);
       activeConvRef.current = null;
       setMessages([]);
+      setInspectedRun(null);
     }
     setRunsByConv((current) => {
       const next = { ...current };
@@ -424,12 +439,17 @@ export default function App() {
       });
       setAttachments([]); // consumed by this turn
       setRunsByConv((current) => ({ ...current, [convId]: job }));
+      setInspectedRun(job);
+      setMainView("workspace");
       setSubmitting(false);
 
       subscriptions.current.get(convId)?.();
       const unsubscribe = api.streamRun(
         job.id,
-        (snap) => setRunsByConv((current) => ({ ...current, [convId]: snap })),
+        (snap) => {
+          setRunsByConv((current) => ({ ...current, [convId]: snap }));
+          if (activeConvRef.current === convId) setInspectedRun(snap);
+        },
         (snap) => {
           const reply =
             snap.result?.full_text || snap.result?.result || snap.error || "(пустой ответ)";
@@ -444,15 +464,15 @@ export default function App() {
               {
                 role: snap.status === "done" ? engine : "error",
                 text: snap.status === "done" ? reply : snap.error || reply,
-                meta:
-                  snap.status !== "done"
-                    ? null
-                    : {
-                        secs,
-                        inTok: c.input_tokens,
-                        outTok: c.output_tokens,
-                        cost: c.total_cost_usd ?? c.cost_usd,
-                      },
+                meta: {
+                  secs,
+                  runId: snap.id,
+                  status: snap.status,
+                  engine,
+                  inTok: c.input_tokens,
+                  outTok: c.output_tokens,
+                  cost: c.total_cost_usd ?? c.cost_usd,
+                },
               },
             ]);
             setSessionCounts((prev) => sumCounts(prev, [snap.counts]));
@@ -473,6 +493,20 @@ export default function App() {
   const cancelActiveRun = async () => {
     if (!run || !["queued", "running"].includes(run.status)) return;
     await api.cancelRun(run.id);
+  };
+
+  const inspectMessageRun = async (runId) => {
+    if (!runId) return;
+    setMainView("workspace");
+    if (run?.id === runId) {
+      setInspectedRun(run);
+      return;
+    }
+    try {
+      setInspectedRun(await api.getRun(runId));
+    } catch (err) {
+      setMessages((current) => [...current, { role: "error", text: `run #${runId}: ${err.message}` }]);
+    }
   };
 
   const onKeyDown = (e) => {
@@ -598,6 +632,13 @@ export default function App() {
           </button>
           <span className={`dot ${statusDot}`} />
           <h1>Conductor</h1>
+          <div className="view-switch" role="tablist" aria-label="Главный экран">
+            <button role="tab" aria-selected={mainView === "chat"} className={mainView === "chat" ? "active" : ""} onClick={() => setMainView("chat")}>Chat</button>
+            <button role="tab" aria-selected={mainView === "workspace"} className={mainView === "workspace" ? "active" : ""} onClick={() => setMainView("workspace")} title="Workspace Console · Ctrl/Cmd+J">
+              Workspace
+              {isRunning(consoleRun) && <span className="live-pip" aria-label="agent running" />}
+            </button>
+          </div>
           <span className="spacer" />
           <button
             className="mobile-pane-btn telemetry-btn"
@@ -621,7 +662,7 @@ export default function App() {
           <span className="badge">{LOAD_LABEL[load] ?? load}</span>
         </div>
 
-        <div className="messages">
+        <div className={`messages ${mainView === "workspace" ? "view-hidden" : ""}`}>
           {bootError && (
             <div className="msg error">
               <div className="msg-role">backend недоступен</div>
@@ -650,8 +691,18 @@ export default function App() {
             return (
               <div
                 key={i}
-                className={`msg ${m.role === "user" ? "user" : m.role === "error" ? "error" : "agent"}`}
+                className={`msg ${m.role === "user" ? "user" : m.role === "error" ? "error" : "agent"} ${m.meta?.runId ? "inspectable" : ""}`}
                 data-engine={engineTag}
+                role={m.meta?.runId ? "button" : undefined}
+                tabIndex={m.meta?.runId ? 0 : undefined}
+                aria-label={m.meta?.runId ? `Открыть работу run ${m.meta.runId}` : undefined}
+                onClick={() => m.meta?.runId && inspectMessageRun(m.meta.runId)}
+                onKeyDown={(event) => {
+                  if (m.meta?.runId && (event.key === "Enter" || event.key === " ")) {
+                    event.preventDefault();
+                    inspectMessageRun(m.meta.runId);
+                  }
+                }}
               >
                 <div className="msg-role">{m.role}</div>
                 {/* Agent replies render Markdown (bold, code, lists); user and
@@ -664,6 +715,7 @@ export default function App() {
                       <span>{m.meta.inTok}→{m.meta.outTok ?? "?"} tok</span>
                     )}
                     {m.meta.cost != null && <span>${m.meta.cost.toFixed(4)}</span>}
+                    {m.meta.runId && <span>run #{m.meta.runId} · открыть работу</span>}
                   </div>
                 )}
               </div>
@@ -681,6 +733,8 @@ export default function App() {
           )}
           <div ref={messagesEnd} />
         </div>
+
+        {mainView === "workspace" && <WorkspaceConsole run={consoleRun} cwd={cwd} />}
 
         <div className="composer">
           {attachments.length > 0 && (

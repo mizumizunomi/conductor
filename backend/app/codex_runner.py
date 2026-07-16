@@ -20,13 +20,14 @@ import threading
 from typing import Optional
 
 from . import config
-from .procio import LogSink, popen_stream
+from .procio import EventSink, LogSink, popen_stream
 
 
 async def run_codex(
     prompt: str,
     *,
     on_log: Optional[LogSink] = None,
+    on_event: Optional[EventSink] = None,
     model: str = config.CODEX_DEFAULT_MODEL,
     effort: Optional[str] = None,        # low | medium | high | xhigh
     service_tier: Optional[str] = None,  # default | fast
@@ -84,6 +85,9 @@ async def run_codex(
             if on_log:
                 on_log(line)
             return
+        if on_event:
+            for activity in _activity_from_event(event):
+                on_event(activity)
         etype = event.get("type")
         if etype == "item.completed":
             item = event.get("item", {})
@@ -129,3 +133,96 @@ async def run_codex(
         "returncode": rc,
         "engine": "codex",
     }
+
+
+def _detail(value, limit: int = 12_000) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        text = value
+    else:
+        text = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+    return text[:limit]
+
+
+def _activity_from_event(event: dict) -> list[dict]:
+    """Normalize Codex JSONL into stable UI events without leaking raw protocol shape."""
+    etype = str(event.get("type") or "")
+    if etype == "thread.started":
+        return [
+            {
+                "kind": "status",
+                "title": "Codex thread started",
+                "detail": str(event.get("thread_id") or "ready"),
+                "meta": {"thread_id": event.get("thread_id")},
+            }
+        ]
+    if etype == "turn.started":
+        return [{"kind": "status", "title": "Codex turn started", "detail": "working"}]
+    if etype == "turn.completed":
+        return [
+            {
+                "kind": "status",
+                "title": "Codex completed",
+                "detail": "done",
+                "meta": {"usage": event.get("usage") or {}},
+            }
+        ]
+    if etype == "error" or event.get("error"):
+        return [
+            {
+                "kind": "error",
+                "title": "Codex error",
+                "detail": _detail(event.get("message") or event.get("error")),
+            }
+        ]
+    if etype not in {"item.started", "item.completed", "item.updated"}:
+        return []
+
+    item = event.get("item") or {}
+    item_type = str(item.get("type") or "activity")
+    state = etype.split(".", 1)[1]
+    meta = {
+        "item_id": item.get("id"),
+        "state": state,
+        "status": item.get("status"),
+        "exit_code": item.get("exit_code"),
+    }
+    if item_type == "agent_message":
+        if state != "completed" or not item.get("text"):
+            return []
+        return [{"kind": "message", "title": "Codex response", "detail": item["text"], "meta": meta}]
+    if item_type == "command_execution":
+        command = _detail(item.get("command") or item.get("cmd") or "Command")
+        output = _detail(
+            item.get("aggregated_output")
+            or item.get("output")
+            or item.get("stdout")
+            or item.get("stderr")
+        )
+        return [
+            {
+                "kind": "command",
+                "title": command or "Command",
+                "detail": output,
+                "meta": meta,
+            }
+        ]
+    if item_type in {"tool_call", "mcp_tool_call", "web_search"}:
+        name = item.get("name") or item.get("tool") or item_type.replace("_", " ")
+        detail = item.get("arguments") or item.get("input") or item.get("result") or item.get("error")
+        return [{"kind": "tool", "title": str(name), "detail": _detail(detail), "meta": meta}]
+    if item_type == "file_change":
+        changes = item.get("changes") or item.get("files") or item
+        return [{"kind": "file", "title": "File changes", "detail": _detail(changes), "meta": meta}]
+    if item_type == "reasoning":
+        summary = item.get("summary") or item.get("text") or "Reasoning step"
+        return [{"kind": "reasoning", "title": "Reasoning summary", "detail": _detail(summary), "meta": meta}]
+    return [
+        {
+            "kind": "status",
+            "title": item_type.replace("_", " "),
+            "detail": _detail(item.get("text") or item.get("message") or ""),
+            "meta": meta,
+        }
+    ]

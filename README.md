@@ -10,6 +10,8 @@ Conductor is Roman's local control plane for Claude and Codex. One chat can run 
 - Per-run read-only or workspace-write grant. The effective permission is the least privileged intersection of the run grant and agent maximum.
 - Bounded parallel jobs, serialized writers per workspace, visible terminal mode, cancellation, SSE progress, tokens/cost, and changed-file artifacts.
 - Local uploads with path validation and 30-day cleanup.
+- An in-app Workspace Console with normalized agent activity, parallel-agent lanes, live Git status,
+  per-file diff, safe file browsing, code preview, filtering, and historical run inspection.
 - Portable JSON backup of conversations, runs, agent definitions, and agent memory.
 - SQLite history with 90-day run retention. Legacy unthreaded runs are migrated into a visible imported thread.
 
@@ -69,5 +71,20 @@ Formal pytest discovery is limited to `backend/tests`; old `_..._test.py` live p
 - Cancel stops queued jobs immediately and terminates the active CLI process tree.
 - The archive action preserves history. Permanent deletion remains an API-level maintenance operation.
 - Secrets, databases, uploads, memory, virtual environments, and build output are ignored by Git.
+- The code viewer is read-only and workspace-scoped. It blocks traversal, binary/oversized files,
+  `.env`, credentials, private keys, and common generated dependency directories.
+
+## Workspace Console
+
+Every new run opens the `Workspace` view. `Activity` follows normalized events from Claude and Codex:
+session state, agent messages, tool calls/results, commands and their output, file-change events,
+reasoning summaries exposed by the CLI, retries, cancellation, and terminal status. Actor lanes show
+which planner/specialist/verifier is producing each event; click a lane to filter it.
+
+`Changes` polls Git while an agent works and refreshes an open diff in place. Files attributed to the
+selected run are marked `this run`. `Files` is a read-only directory browser and line-numbered code
+viewer that refreshes the selected source file during an active run. Click any historical assistant
+message to reopen that run's activity. Use `Ctrl/Cmd+J` to toggle Chat/Workspace and `Ctrl/Cmd+K` to
+focus the composer.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for data flow and recovery details, and [PLAN.md](PLAN.md) for project history.

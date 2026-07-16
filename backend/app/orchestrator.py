@@ -21,10 +21,11 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from typing import Any, Callable, Optional
 
 from . import agents, config, engines
-from .procio import ProcessCancelled
+from .procio import EventSink, ProcessCancelled
 
 # The orchestrator decides one of two things per task: answer it directly, or
 # delegate to one or more specialist agents. Delegation produces a small, flat
@@ -159,6 +160,8 @@ async def plan(
     model: Optional[str] = None,
     load: str = "medium",
     on_log: Optional[Callable[[str], None]] = None,
+    on_event: Optional[EventSink] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> dict:
     """Ask the orchestrator engine for a plan. Returns {reasoning, steps}."""
     prompt = f"{_PLAN_INSTRUCTIONS}\n\nAGENT ROSTER:\n{_roster_text(roster)}\n\nTASK:\n{task}"
@@ -167,9 +170,11 @@ async def plan(
         engine,
         prompt,
         on_log=None,  # the raw JSON is noise in the chat log; we log the parsed plan
+        on_event=on_event,
         model=model,
         load=load,
         timeout_sec=300,
+        cancel_event=cancel_event,
         **({"permission_mode": "plan"} if engine == "claude" else {}),
     )
     if result.get("cancelled"):

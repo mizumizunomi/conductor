@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import itertools
+import json
 import subprocess
 import threading
 import time
@@ -77,6 +78,8 @@ class Job:
         self.status = "queued"  # queued | running | done | error | cancelled
         self.logs: list[str] = []
         self.steps: list[dict] = []  # [{name, status, detail}]
+        self.activity: list[dict] = []
+        self._activity_seq = 0
         self.counts: dict = {}  # live tallies for the UI (tokens, cost…)
         self.result: Optional[dict] = None
         self.error: Optional[str] = None
@@ -88,6 +91,26 @@ class Job:
     def log(self, line: str) -> None:
         self.logs.append(line)
         history.add_event(self.id, "log", line)
+
+    def add_activity(self, event: dict) -> None:
+        """Append one normalized engine event to the live developer timeline."""
+        self._activity_seq += 1
+        clean = {
+            "seq": self._activity_seq,
+            "ts": time.time(),
+            "kind": str(event.get("kind") or "status"),
+            "title": str(event.get("title") or "Activity")[:500],
+            "detail": str(event.get("detail") or "")[:12_000],
+            "engine": event.get("engine"),
+            "agent": event.get("agent"),
+            "phase": event.get("phase"),
+            "meta": event.get("meta") or {},
+        }
+        self.activity.append(clean)
+        if len(self.activity) > 750:
+            self.activity = self.activity[-750:]
+        history.add_event(self.id, "activity", json.dumps(clean, ensure_ascii=False, default=str))
+        self.persist()
 
     def start_step(self, name: str, detail: str = "") -> int:
         """Start a step and return its index, so a caller can address it later.
@@ -158,10 +181,16 @@ class Job:
             return False
         self.cancel_event.set()
         self.log("■ отмена запрошена пользователем")
+        self.add_activity(
+            {"kind": "status", "title": "Cancellation requested", "detail": "Stopping active agent processes"}
+        )
         if self.status == "queued":
             self.status = "cancelled"
             self.error = "run cancelled by user"
             self.finished_at = time.time()
+            self.add_activity(
+                {"kind": "status", "title": "Run cancelled", "detail": "Removed from queue", "phase": "queue"}
+            )
             self.persist()
             _emit_finished(self)
         return True
@@ -177,6 +206,7 @@ class Job:
             "status": self.status,
             "logs": self.logs,
             "steps": self.steps,
+            "activity": self.activity,
             "counts": self.counts,
             "result": self.result,
             "error": self.error,
@@ -228,6 +258,7 @@ async def _worker_loop() -> None:
         job.status = "running"
         job.started_at = time.time()
         job.persist()
+        job.add_activity({"kind": "status", "title": "Run started", "detail": job.type, "phase": "queue"})
         try:
             job.result = await _run_job(job)
             if job.result.get("cancelled"):
@@ -248,6 +279,14 @@ async def _worker_loop() -> None:
             job.log(traceback.format_exc())
         finally:
             job.finished_at = time.time()
+            job.add_activity(
+                {
+                    "kind": "error" if job.status == "error" else "status",
+                    "title": f"Run {job.status}",
+                    "detail": job.error or "",
+                    "phase": "queue",
+                }
+            )
             job.persist()
             _emit_finished(job)
             _queue.task_done()
@@ -331,6 +370,19 @@ async def _workspace_write_guard(cwd: str | None, sandbox: str):
 def _raise_if_cancelled(result: dict) -> None:
     if result.get("cancelled"):
         raise ProcessCancelled("run cancelled by user")
+
+
+def _event_sink(
+    job: Job,
+    engine: str,
+    *,
+    agent: str | None = None,
+    phase: str | None = None,
+) -> Callable[[dict], None]:
+    def emit(event: dict) -> None:
+        job.add_activity({**event, "engine": engine, "agent": agent, "phase": phase})
+
+    return emit
 
 
 def _git_snapshot(cwd: str | None) -> dict:
@@ -471,6 +523,7 @@ async def _run_one_step(
             step_engine,
             prompt,
             on_log=job.log,
+            on_event=_event_sink(job, step_engine, agent=definition["id"], phase=step["id"]),
             model=definition.get("model") or None,
             load=definition.get("effort") or load,
             visible_console=step_visible,
@@ -597,6 +650,7 @@ async def _verify_results(
                 engine,
                 orchestrator.build_verify_prompt(by_step_id[r["id"]], r["output"]),
                 on_log=None,
+                on_event=_event_sink(job, engine, agent="verifier", phase="verification"),
                 model=model,
                 load=load,
                 timeout_sec=180,
@@ -661,7 +715,14 @@ async def _run_orchestrate(job: Job) -> dict:
     # ---- 1. plan ----
     job.start_step("планирование", detail=f"{engine} · {len(roster)} агентов")
     plan = await orchestrator.plan(
-        task, roster, engine=engine, model=model, load=load, on_log=job.log
+        task,
+        roster,
+        engine=engine,
+        model=model,
+        load=load,
+        on_log=job.log,
+        on_event=_event_sink(job, engine, agent="orchestrator", phase="planning"),
+        cancel_event=job.cancel_event,
     )
     job.add_usage({"usage": plan.get("usage") or {}}, engine)
 
@@ -725,6 +786,7 @@ async def _run_orchestrate(job: Job) -> dict:
             engine,
             orchestrator.build_synthesis_prompt(task, results),
             on_log=None,
+            on_event=_event_sink(job, engine, agent="orchestrator", phase="synthesis"),
             model=model,
             load=load,
             cancel_event=job.cancel_event,
@@ -839,6 +901,12 @@ async def _run_chat(job: Job) -> dict:
             engine,
             prompt,
             on_log=job.log,
+            on_event=_event_sink(
+                job,
+                engine,
+                agent=(definition or {}).get("id") or engine,
+                phase="direct",
+            ),
             model=p.get("model"),
             load=p.get("load", config.LOAD_DEFAULT),
             speed=p.get("speed", config.SPEED_DEFAULT),

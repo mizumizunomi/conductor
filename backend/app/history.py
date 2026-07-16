@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     status TEXT NOT NULL,
     logs TEXT,
     steps TEXT,
+    activity TEXT,
     counts TEXT,
     result TEXT,
     error TEXT,
@@ -83,6 +84,8 @@ def init_db() -> None:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(jobs)")}
         if "conversation_id" not in cols:
             conn.execute("ALTER TABLE jobs ADD COLUMN conversation_id TEXT")
+        if "activity" not in cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN activity TEXT")
         # Safe for both paths: new DB (column from CREATE TABLE) and migrated DB.
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_conversation "
@@ -133,13 +136,14 @@ def upsert_job(job: Any) -> None:
     with _connect() as conn:
         conn.execute(
             """
-            INSERT INTO jobs (id, type, params, status, logs, steps, counts, result,
+            INSERT INTO jobs (id, type, params, status, logs, steps, activity, counts, result,
                               error, created_at, started_at, finished_at, conversation_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 status=excluded.status,
                 logs=excluded.logs,
                 steps=excluded.steps,
+                activity=excluded.activity,
                 counts=excluded.counts,
                 result=excluded.result,
                 error=excluded.error,
@@ -154,6 +158,7 @@ def upsert_job(job: Any) -> None:
                 snap["status"],
                 json.dumps(snap["logs"]),
                 json.dumps(snap["steps"]),
+                json.dumps(snap["activity"]),
                 json.dumps(snap["counts"]),
                 json.dumps(snap["result"]),
                 snap["error"],
@@ -185,6 +190,7 @@ def get_job(job_id: str) -> Optional[dict]:
         "status": row["status"],
         "logs": json.loads(row["logs"] or "[]"),
         "steps": json.loads(row["steps"] or "[]"),
+        "activity": json.loads(row["activity"] or "[]"),
         "counts": json.loads(row["counts"] or "{}"),
         "result": json.loads(row["result"] or "null"),
         "error": row["error"],

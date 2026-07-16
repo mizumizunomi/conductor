@@ -1,0 +1,349 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import * as api from "./api.js";
+import { isRunning } from "./runState.js";
+
+const ICONS = {
+  command: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="m7 9 3 3-3 3m6 0h4" /></>,
+  error: <><circle cx="12" cy="12" r="9" /><path d="m9 9 6 6m0-6-6 6" /></>,
+  file: <><path d="M6 2h9l4 4v16H6z" /><path d="M14 2v5h5" /></>,
+  folder: <><path d="M3 6h7l2 2h9v11H3z" /></>,
+  message: <><path d="M4 5h16v12H9l-5 4z" /></>,
+  reasoning: <><circle cx="12" cy="12" r="9" /><path d="M9.5 9a2.7 2.7 0 1 1 4.1 2.3c-1 .6-1.6 1.1-1.6 2.2M12 17h.01" /></>,
+  status: <><circle cx="12" cy="12" r="9" /><path d="M12 8v4l3 2" /></>,
+  tool: <><path d="m14 6 4-4 4 4-4 4M4 14l6 6m0-6-6 6" /><path d="M8 16 16 8" /></>,
+  tool_result: <><path d="M5 4h14v16H5zM8 9h8M8 13h6" /></>,
+};
+
+function Icon({ kind }) {
+  return <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">{ICONS[kind] || ICONS.status}</svg>;
+}
+
+function timestamp(ts) {
+  if (!ts) return "";
+  return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function DiffView({ text }) {
+  const lines = (text || "").split("\n");
+  return (
+    <div className="code-view diff-view">
+      {lines.map((line, index) => {
+        const kind = line.startsWith("+") && !line.startsWith("+++")
+          ? "add"
+          : line.startsWith("-") && !line.startsWith("---")
+            ? "remove"
+            : line.startsWith("@@")
+              ? "hunk"
+              : line.startsWith("diff ") || line.startsWith("+++") || line.startsWith("---")
+                ? "header"
+                : "";
+        return <div className={`code-line ${kind}`} key={`${index}:${line}`}><span>{index + 1}</span><code>{line || " "}</code></div>;
+      })}
+    </div>
+  );
+}
+
+function FileView({ content }) {
+  return (
+    <div className="code-view">
+      {(content || "").split("\n").map((line, index) => (
+        <div className="code-line" key={index}><span>{index + 1}</span><code>{line || " "}</code></div>
+      ))}
+    </div>
+  );
+}
+
+export default function WorkspaceConsole({ run, cwd }) {
+  const effectiveCwd = run?.params?.cwd || cwd || "";
+  const [mode, setMode] = useState("activity");
+  const [directory, setDirectory] = useState("");
+  const [tree, setTree] = useState([]);
+  const [changes, setChanges] = useState([]);
+  const [isGit, setIsGit] = useState(true);
+  const [selectedActivity, setSelectedActivity] = useState(null);
+  const [viewer, setViewer] = useState({ type: "empty", title: "Выбери событие или файл" });
+  const [error, setError] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [follow, setFollow] = useState(true);
+  const [actorFilter, setActorFilter] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [listQuery, setListQuery] = useState("");
+
+  const activity = useMemo(() => run?.activity || [], [run?.activity]);
+  const runFiles = useMemo(
+    () => new Set([
+      ...(run?.result?.artifacts?.changed_files || []),
+      ...(run?.steps || []).flatMap((step) => step.artifacts?.changed_files || []),
+    ]),
+    [run?.result?.artifacts, run?.steps]
+  );
+  const actors = useMemo(() => {
+    const byName = new Map();
+    for (const event of activity) {
+      const name = event.agent || event.engine || "system";
+      byName.set(name, event);
+    }
+    return Array.from(byName, ([name, latest]) => ({ name, latest }));
+  }, [activity]);
+  const visibleActivity = useMemo(
+    () => actorFilter
+      ? activity.filter((event) => (event.agent || event.engine || "system") === actorFilter)
+      : activity,
+    [activity, actorFilter]
+  );
+  const liveViewerPath = ["diff", "file"].includes(viewer.type) ? viewer.title : "";
+  const liveViewerType = liveViewerPath ? viewer.type : "";
+  const normalizedQuery = listQuery.trim().toLocaleLowerCase();
+  const visibleChanges = normalizedQuery
+    ? changes.filter((change) => change.path.toLocaleLowerCase().includes(normalizedQuery))
+    : changes;
+  const visibleTree = normalizedQuery
+    ? tree.filter((entry) => entry.name.toLocaleLowerCase().includes(normalizedQuery))
+    : tree;
+
+  const refreshWorkspace = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const previewRequest = liveViewerType === "diff"
+        ? api.getWorkspaceDiff(effectiveCwd, liveViewerPath)
+        : liveViewerType === "file"
+          ? api.getWorkspaceFile(effectiveCwd, liveViewerPath)
+          : Promise.resolve(null);
+      const treeRequest = mode === "files"
+        ? api.getWorkspaceTree(effectiveCwd, directory)
+        : Promise.resolve(null);
+      const [status, listing, preview] = await Promise.all([
+        api.getWorkspaceStatus(effectiveCwd),
+        treeRequest,
+        previewRequest,
+      ]);
+      setChanges(status.changes || []);
+      setIsGit(status.is_git !== false);
+      if (listing) setTree(listing.entries || []);
+      if (preview && liveViewerType === "diff") {
+        setViewer({ type: "diff", title: liveViewerPath, content: preview.diff, truncated: preview.truncated });
+      } else if (preview && liveViewerType === "file") {
+        setViewer({ type: "file", title: liveViewerPath, content: preview.content, language: preview.language });
+      }
+      setError(null);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [effectiveCwd, directory, liveViewerPath, liveViewerType, mode]);
+
+  useEffect(() => {
+    setDirectory("");
+    setViewer({ type: "empty", title: "Выбери событие или файл" });
+    setSelectedActivity(null);
+    setFollow(true);
+  }, [effectiveCwd]);
+
+  useEffect(() => {
+    setActorFilter("");
+    setSelectedActivity(null);
+    setViewer({ type: "empty", title: "Выбери событие или файл" });
+    setFollow(true);
+  }, [run?.id]);
+
+  useEffect(() => {
+    refreshWorkspace();
+  }, [refreshWorkspace]);
+
+  useEffect(() => {
+    if (!isRunning(run)) return undefined;
+    const timer = window.setInterval(refreshWorkspace, 1600);
+    return () => window.clearInterval(timer);
+  }, [run, refreshWorkspace]);
+
+  useEffect(() => {
+    if (!follow || !visibleActivity.length) return;
+    const latest = visibleActivity[visibleActivity.length - 1];
+    setSelectedActivity(latest);
+    setViewer({ type: "activity", title: latest.title, content: latest.detail, event: latest });
+  }, [visibleActivity, follow]);
+
+  const inspectActivity = (event) => {
+    setFollow(false);
+    setSelectedActivity(event);
+    setViewer({ type: "activity", title: event.title, content: event.detail, event });
+  };
+
+  const inspectChange = async (change) => {
+    setError(null);
+    setViewer({ type: "loading", title: change.path });
+    try {
+      const result = await api.getWorkspaceDiff(effectiveCwd, change.path);
+      setViewer({ type: "diff", title: change.path, content: result.diff, truncated: result.truncated });
+    } catch (err) {
+      setViewer({ type: "error", title: change.path, content: err.message });
+    }
+  };
+
+  const inspectFile = async (entry) => {
+    if (entry.kind === "directory") {
+      setDirectory(entry.path);
+      return;
+    }
+    setError(null);
+    setViewer({ type: "loading", title: entry.path });
+    try {
+      const result = await api.getWorkspaceFile(effectiveCwd, entry.path);
+      setViewer({ type: "file", title: entry.path, content: result.content, language: result.language });
+    } catch (err) {
+      setViewer({ type: "error", title: entry.path, content: err.message });
+    }
+  };
+
+  const parentDirectory = () => {
+    const parts = directory.split("/").filter(Boolean);
+    parts.pop();
+    setDirectory(parts.join("/"));
+  };
+
+  const copyViewer = async () => {
+    if (!viewer.content) return;
+    try {
+      await navigator.clipboard.writeText(viewer.content);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    } catch {
+      setError("Browser не разрешил доступ к clipboard.");
+    }
+  };
+
+  return (
+    <section className="workspace-console" aria-label="Workspace Console">
+      <div className="workspace-console-head">
+        <div>
+          <span className={`dot ${isRunning(run) ? "run" : run?.status === "done" ? "ok" : ""}`} />
+          <strong>Workspace Console</strong>
+          <span className="workspace-path" title={effectiveCwd || "Workbench root"}>{effectiveCwd || "Workbench root"}</span>
+        </div>
+        <button className="icon-btn console-refresh" onClick={refreshWorkspace} disabled={refreshing} aria-label="Обновить workspace">
+          <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="M20 7v5h-5M4 17v-5h5" /><path d="M18 12a6 6 0 0 0-10-4L4 12m2 0a6 6 0 0 0 10 4l4-4" /></svg>
+        </button>
+      </div>
+
+      <div className="agent-lanes" aria-label="Агенты текущего run">
+        <button className={!actorFilter ? "active" : ""} onClick={() => setActorFilter("")}>
+          <span className={`dot ${isRunning(run) ? "run" : "ok"}`} /> all
+        </button>
+        {actors.map(({ name, latest }) => (
+          <button key={name} className={actorFilter === name ? "active" : ""} onClick={() => setActorFilter(name)}>
+            <span className={`dot ${latest.kind === "error" ? "err" : isRunning(run) ? "run" : "ok"}`} />
+            {name}
+            <small>{latest.phase || latest.engine}</small>
+          </button>
+        ))}
+        {!actors.length && <span>agents появятся после старта run</span>}
+      </div>
+
+      <div className="workspace-console-body">
+        <aside className="console-rail">
+          <div className="console-tabs" role="tablist" aria-label="Workspace views">
+            {[
+              ["activity", "Activity", activity.length],
+              ["changes", "Changes", changes.length],
+              ["files", "Files", tree.length],
+            ].map(([id, label, count]) => (
+              <button key={id} role="tab" aria-selected={mode === id} className={mode === id ? "active" : ""} onClick={() => { setMode(id); setListQuery(""); }}>
+                {label}<span>{count}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="console-list">
+            {mode === "activity" && (
+              <>
+                <div className="console-list-tools">
+                  <span>{run ? `run #${run.id}` : "нет выбранного run"}</span>
+                  <button className={follow ? "active" : ""} onClick={() => setFollow((value) => !value)}>follow live</button>
+                </div>
+                {!activity.length && <div className="console-empty">Structured activity появится при следующем запуске агента.</div>}
+                {visibleActivity.map((event) => (
+                  <button
+                    className={`activity-row ${selectedActivity?.seq === event.seq ? "selected" : ""}`}
+                    key={event.seq}
+                    onClick={() => inspectActivity(event)}
+                  >
+                    <span className={`activity-icon ${event.kind}`}><Icon kind={event.kind} /></span>
+                    <span className="activity-copy">
+                      <strong>{event.title}</strong>
+                      <small>{event.agent || event.engine || "system"}{event.phase ? ` · ${event.phase}` : ""}</small>
+                    </span>
+                    <time>{timestamp(event.ts)}</time>
+                  </button>
+                ))}
+              </>
+            )}
+
+            {mode === "changes" && (
+              <>
+                <div className="console-filter"><input value={listQuery} onChange={(event) => setListQuery(event.target.value)} placeholder="Filter changed files" aria-label="Фильтр изменённых файлов" /></div>
+                {!isGit && <div className="console-empty">Этот workspace не является Git repository.</div>}
+                {isGit && !changes.length && <div className="console-empty">Working tree clean.</div>}
+                {visibleChanges.map((change) => (
+                  <button className="file-row" key={`${change.status}:${change.path}`} onClick={() => inspectChange(change)}>
+                    <span className={`change-code ${change.untracked ? "new" : change.staged ? "staged" : "modified"}`}>{change.status.trim() || "M"}</span>
+                    <span title={change.path}>{change.path}</span>
+                    {runFiles.has(change.path) && <small className="run-file-badge">this run</small>}
+                  </button>
+                ))}
+              </>
+            )}
+
+            {mode === "files" && (
+              <>
+                <div className="console-list-tools">
+                  <button onClick={parentDirectory} disabled={!directory}>← up</button>
+                  <span title={directory}>{directory || "/"}</span>
+                </div>
+                <div className="console-filter"><input value={listQuery} onChange={(event) => setListQuery(event.target.value)} placeholder="Filter this folder" aria-label="Фильтр файлов" /></div>
+                {!tree.length && <div className="console-empty">Папка пуста.</div>}
+                {visibleTree.map((entry) => (
+                  <button className="file-row" key={entry.path} onClick={() => inspectFile(entry)}>
+                    <span className="file-kind"><Icon kind={entry.kind === "directory" ? "folder" : "file"} /></span>
+                    <span title={entry.path}>{entry.name}{entry.kind === "directory" ? "/" : ""}</span>
+                    {entry.kind === "file" && <small>{entry.language}</small>}
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+        </aside>
+
+        <div className="console-viewer">
+          <div className="viewer-head">
+            <span>{viewer.title}</span>
+            {viewer.event && <span className="badge">{viewer.event.kind}</span>}
+            {viewer.language && <span className="badge">{viewer.language}</span>}
+            {viewer.content && (
+              <button className="viewer-copy" onClick={copyViewer} aria-label="Скопировать содержимое">
+                <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V4H4v12h4" /></svg>
+                {copied ? "copied" : "copy"}
+              </button>
+            )}
+          </div>
+          <div className="viewer-body">
+            {viewer.type === "diff" && (viewer.content ? <DiffView text={viewer.content} /> : <div className="console-empty">Для файла нет текстового diff.</div>)}
+            {viewer.type === "file" && <FileView content={viewer.content} />}
+            {viewer.type === "activity" && <pre className="activity-detail">{viewer.content || "Событие без дополнительного вывода."}</pre>}
+            {viewer.type === "loading" && <div className="console-empty">Загрузка…</div>}
+            {viewer.type === "error" && <div className="console-error">{viewer.content}</div>}
+            {viewer.type === "empty" && (
+              <div className="viewer-placeholder">
+                <Icon kind="command" />
+                <strong>Работа агента будет здесь</strong>
+                <span>Команды, tool calls, code, files и diff остаются внутри Conductor.</span>
+              </div>
+            )}
+          </div>
+          {viewer.truncated && <div className="viewer-warning">Diff обрезан для производительности.</div>}
+          {error && <div className="viewer-warning error">{error}</div>}
+        </div>
+      </div>
+    </section>
+  );
+}

@@ -23,6 +23,7 @@ from typing import Optional
 
 # Callback for streamed output lines (synchronous — just appends to a list).
 LogSink = Callable[[str], None]
+EventSink = Callable[[dict], None]
 
 
 class ProcessCancelled(RuntimeError):

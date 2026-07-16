@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from app import agents, claude_runner, config, history, jobs, orchestrator, procio
+from app import agents, claude_runner, codex_runner, config, engines, history, jobs, orchestrator, procio
 
 
 @pytest.fixture(autouse=True)
@@ -103,6 +103,86 @@ def test_job_aggregates_usage_across_model_calls():
     assert job.counts["model_calls"] == 2
     assert job.counts["codex_calls"] == 1
     assert job.counts["claude_calls"] == 1
+
+
+def test_normalized_activity_is_persisted_with_run():
+    job = jobs.Job("chat", {})
+    job.persist()
+    job.add_activity(
+        {
+            "kind": "command",
+            "title": "npm test",
+            "detail": "12 passed",
+            "engine": "codex",
+            "agent": "executor",
+        }
+    )
+    saved = history.get_job(job.id)
+    assert saved["activity"][0]["kind"] == "command"
+    assert saved["activity"][0]["title"] == "npm test"
+    assert saved["activity"][0]["engine"] == "codex"
+
+
+def test_claude_events_normalize_messages_and_tool_calls():
+    activity = []
+    text = []
+    claude_runner._handle_event(
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {"type": "text", "text": "Inspecting the project"},
+                    {"type": "tool_use", "id": "tool-1", "name": "Read", "input": {"file_path": "app.py"}},
+                ]
+            },
+        },
+        text,
+        None,
+        activity.append,
+    )
+    assert text == ["Inspecting the project"]
+    assert [event["kind"] for event in activity] == ["message", "tool"]
+    assert activity[1]["title"] == "Read"
+    assert "app.py" in activity[1]["detail"]
+
+
+def test_codex_events_normalize_command_and_file_changes():
+    command = codex_runner._activity_from_event(
+        {
+            "type": "item.completed",
+            "item": {
+                "id": "1",
+                "type": "command_execution",
+                "command": "npm test",
+                "aggregated_output": "3 passed",
+                "exit_code": 0,
+            },
+        }
+    )[0]
+    files = codex_runner._activity_from_event(
+        {
+            "type": "item.completed",
+            "item": {"id": "2", "type": "file_change", "changes": [{"path": "src/App.jsx"}]},
+        }
+    )[0]
+    assert command["kind"] == "command"
+    assert command["title"] == "npm test"
+    assert command["meta"]["exit_code"] == 0
+    assert files["kind"] == "file"
+    assert "src/App.jsx" in files["detail"]
+
+
+def test_engine_dispatch_preserves_structured_event_sink(monkeypatch):
+    events = []
+
+    async def fake_codex(prompt, **kwargs):
+        kwargs["on_event"]({"kind": "command", "title": "git status", "detail": "clean"})
+        return {"result": "ok", "full_text": "ok", "usage": {}, "is_error": False}
+
+    monkeypatch.setattr(codex_runner, "run_codex", fake_codex)
+    result = asyncio.run(engines.run("codex", "inspect", on_event=events.append))
+    assert result["result"] == "ok"
+    assert events == [{"kind": "command", "title": "git status", "detail": "clean"}]
 
 
 def test_artifact_delta_reports_only_files_changed_during_run():

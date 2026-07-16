@@ -42,9 +42,27 @@ Run history is retained for 90 days. Conversations remain even when their old ru
 
 ## Observability and artifacts
 
-Each run snapshot contains status, timestamps, logs, steps, usage counters, error, and result. Each model call contributes to aggregate input/output token and cost counters when the CLI reports them. Missing cost is left missing rather than estimated.
+Each run snapshot contains status, timestamps, logs, steps, normalized activity, usage counters, error,
+and result. Claude/Codex protocol events are converted at the runner boundary into a stable activity
+contract (`status`, `message`, `reasoning`, `tool`, `tool_result`, `command`, `file`, `error`) before they
+reach React. Every event carries engine, agent, orchestration phase, sequence and timestamp. The raw CLI
+protocol is not a frontend dependency.
+
+Each model call contributes to aggregate input/output token and cost counters when the CLI reports them. Missing cost is left missing rather than estimated.
 
 For a writing run in a Git workspace, Conductor fingerprints dirty/untracked files immediately before and after the protected engine call. The resulting `changed_files` list shows the delta created during that run, including a file that was already dirty and changed again. It is an audit hint, not an automatic commit or proof that the code is correct.
+
+### Workspace inspection API
+
+`workspace.py` provides four read-only endpoints: directory listing, text-file preview, Git status and
+per-file diff. Every request resolves the selected workspace through the same allowlist used for agent
+execution, then resolves the requested path again below that root. Traversal and symlink escapes fail
+before filesystem access. Generated/dependency directories are hidden; secrets, credentials, keys,
+binary files and files above 2 MB are not previewed. Directory/status results are capped at 1000 entries
+and diff output at 500k characters.
+
+The React Workspace Console polls status and the currently open file/diff while a run is active. This is
+visibility only: it does not expose a shell input, write endpoint, automatic apply, commit, merge or push.
 
 ## Cancellation
 

@@ -29,16 +29,15 @@ export function runsToMessages(runs) {
         {
           role: run.status === "done" ? engineLabel : "error",
           text: run.status === "done" ? replyText : run.error || replyText,
-          meta:
-            run.status !== "done"
-              ? null
-              : {
-                  secs,
-                  engine: engineLabel,
-                  inTok: counts.input_tokens,
-                  outTok: counts.output_tokens,
-                  cost: counts.total_cost_usd ?? counts.cost_usd,
-                },
+          meta: {
+            runId: run.id,
+            status: run.status,
+            secs,
+            engine: engineLabel,
+            inTok: counts.input_tokens,
+            outTok: counts.output_tokens,
+            cost: counts.total_cost_usd ?? counts.cost_usd,
+          },
         },
       ];
     });
