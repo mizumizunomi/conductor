@@ -65,11 +65,16 @@ export default function InspectorPanel({
   onCreateAgent,
   onEditAgent,
   onOpenAgentMemory,
+  agentScorecards,
   knowledgeCandidates,
   knowledgeBusy,
   knowledgeError,
   onAcceptKnowledge,
   onRejectKnowledge,
+  runEvaluation,
+  evaluationBusy,
+  evaluationError,
+  onEvaluateRun,
   mcpServers,
   health,
   onExport,
@@ -82,6 +87,7 @@ export default function InspectorPanel({
   onTabChange,
 }) {
   const [, setTick] = useState(0);
+  const [evaluationNote, setEvaluationNote] = useState("");
   const steps = run?.steps || [];
   const completed = steps.filter((step) => step.status === "done").length;
   const progress = steps.length ? Math.round((completed / steps.length) * 100) : isRunning(run) ? 8 : run?.status === "done" ? 100 : 0;
@@ -99,12 +105,20 @@ export default function InspectorPanel({
     knowledge: "Knowledge inbox",
     system: "System status",
   }[tab] || "Inspector";
+  const scorecardByAgent = useMemo(
+    () => new Map((agentScorecards || []).map((card) => [card.agent_id, card])),
+    [agentScorecards]
+  );
 
   useEffect(() => {
     if (!isRunning(run)) return undefined;
     const timer = window.setInterval(() => setTick((value) => value + 1), 1000);
     return () => window.clearInterval(timer);
   }, [run]);
+
+  useEffect(() => {
+    setEvaluationNote(runEvaluation?.note || "");
+  }, [run?.id, runEvaluation?.updated_at]);
 
   return (
     <aside className={`panel ${mobileOpen ? "mobile-open" : ""}`} aria-label="Inspector">
@@ -170,6 +184,39 @@ export default function InspectorPanel({
 
                 <OrchestrationGraph run={run} />
 
+                {!isRunning(run) && (
+                  <section className="inspector-section outcome-review" aria-labelledby="outcome-review-title">
+                    <div className="section-title">
+                      <span id="outcome-review-title">Outcome review</span>
+                      <b>{runEvaluation ? "saved" : "unrated"}</b>
+                    </div>
+                    <p>Did this result move the task forward? This label measures usefulness, not just process completion.</p>
+                    <label htmlFor={`evaluation-note-${run.id}`}>Review note</label>
+                    <textarea
+                      id={`evaluation-note-${run.id}`}
+                      value={evaluationNote}
+                      onChange={(event) => setEvaluationNote(event.target.value)}
+                      placeholder="What worked or what should improve?"
+                      maxLength={2000}
+                    />
+                    {evaluationError && <div className="outcome-error" role="alert">{evaluationError}</div>}
+                    <div className="outcome-actions">
+                      <button
+                        className={runEvaluation?.verdict === "needs_work" ? "selected negative" : ""}
+                        aria-pressed={runEvaluation?.verdict === "needs_work"}
+                        disabled={evaluationBusy}
+                        onClick={() => onEvaluateRun("needs_work", evaluationNote)}
+                      >Needs work</button>
+                      <button
+                        className={runEvaluation?.verdict === "useful" ? "selected positive" : ""}
+                        aria-pressed={runEvaluation?.verdict === "useful"}
+                        disabled={evaluationBusy}
+                        onClick={() => onEvaluateRun("useful", evaluationNote)}
+                      >Useful result</button>
+                    </div>
+                  </section>
+                )}
+
                 {steps.length > 0 && (
                   <section className="inspector-section">
                     <div className="section-title"><span>Execution plan</span><b>{progress}%</b></div>
@@ -217,19 +264,30 @@ export default function InspectorPanel({
               <span>{agents.length} available roles</span>
               <button className="compact-action" onClick={onCreateAgent}>New agent</button>
             </div>
-            {agents.map((agent) => (
-              <div className={`agent-card ${agentId === agent.id ? "selected" : ""}`} key={`${agent.engine}:${agent.id}`}>
-                <button className="agent-card-main" onClick={() => onSelectAgent(agent.id)}>
-                  <span className={`agent-avatar ${agent.engine}`}>{agent.name.slice(0, 1).toUpperCase()}</span>
-                  <span><strong>{agent.name}</strong><small>{agent.description || "No description"}</small></span>
-                  <span className="badge">{agent.engine}</span>
-                </button>
-                <div className="agent-card-actions">
-                  <button onClick={(event) => onOpenAgentMemory(agent, event)}>Memory</button>
-                  {agent.editable && <button onClick={() => onEditAgent(agent)}>Edit</button>}
+            {agents.map((agent) => {
+              const scorecard = scorecardByAgent.get(agent.id);
+              return (
+                <div className={`agent-card ${agentId === agent.id ? "selected" : ""}`} key={`${agent.engine}:${agent.id}`}>
+                  <button className="agent-card-main" onClick={() => onSelectAgent(agent.id)}>
+                    <span className={`agent-avatar ${agent.engine}`}>{agent.name.slice(0, 1).toUpperCase()}</span>
+                    <span><strong>{agent.name}</strong><small>{agent.description || "No description"}</small></span>
+                    <span className="badge">{agent.engine}</span>
+                  </button>
+                  {scorecard?.runs > 0 && (
+                    <div className="agent-scorecard" aria-label={`${agent.name} operational scorecard`}>
+                      <span><b>{scorecard.runs}</b> runs</span>
+                      <span><b>{Math.round((scorecard.operational_success_rate || 0) * 100)}%</b> completed</span>
+                      <span><b>{scorecard.human_useful_rate == null ? "—" : `${Math.round(scorecard.human_useful_rate * 100)}%`}</b> useful</span>
+                      <span title="Adaptive routing needs at least five human-reviewed runs">{scorecard.routing_ready ? "routing signal ready" : `${scorecard.evaluated_runs}/5 reviewed`}</span>
+                    </div>
+                  )}
+                  <div className="agent-card-actions">
+                    <button onClick={(event) => onOpenAgentMemory(agent, event)}>Memory</button>
+                    {agent.editable && <button onClick={() => onEditAgent(agent)}>Edit</button>}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </section>
         )}
 

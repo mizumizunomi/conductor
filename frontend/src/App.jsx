@@ -76,6 +76,10 @@ export default function App() {
   const [knowledgeCandidates, setKnowledgeCandidates] = useState([]);
   const [knowledgeBusy, setKnowledgeBusy] = useState(null);
   const [knowledgeError, setKnowledgeError] = useState(null);
+  const [agentScorecards, setAgentScorecards] = useState([]);
+  const [runEvaluation, setRunEvaluation] = useState(null);
+  const [evaluationBusy, setEvaluationBusy] = useState(false);
+  const [evaluationError, setEvaluationError] = useState(null);
   const [workspaces, setWorkspaces] = useState([]);
   const [cwd, setCwd] = useState(""); // "" = default (Workbench root)
   const [attachments, setAttachments] = useState([]); // [{path, name, is_image}]
@@ -116,6 +120,19 @@ export default function App() {
   useEffect(() => {
     try { window.localStorage.setItem("conductor.inspector", String(inspectorOpen)); } catch { /* local preference is optional */ }
   }, [inspectorOpen]);
+
+  useEffect(() => {
+    let active = true;
+    setEvaluationError(null);
+    if (!consoleRun?.id || isRunning(consoleRun)) {
+      setRunEvaluation(null);
+      return () => { active = false; };
+    }
+    api.getRunEvaluation(consoleRun.id)
+      .then((result) => { if (active) setRunEvaluation(result.evaluation || null); })
+      .catch((err) => { if (active) setEvaluationError(err.message); });
+    return () => { active = false; };
+  }, [consoleRun?.id, consoleRun?.status]);
 
   useEffect(() => {
     const field = promptRef.current;
@@ -183,7 +200,7 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [h, c, a, w, mcp, convs, archived, learning] = await Promise.all([
+        const [h, c, a, w, mcp, convs, archived, learning, scorecards] = await Promise.all([
           api.getHealth(),
           api.getCapabilities(),
           api.listAgents(),
@@ -192,6 +209,7 @@ export default function App() {
           api.listConversations().catch(() => ({ conversations: [] })),
           api.listConversations(true).catch(() => ({ conversations: [] })),
           api.listKnowledge().catch(() => ({ candidates: [] })),
+          api.getAgentScorecards().catch(() => ({ scorecards: [] })),
         ]);
         setHealth(h);
         setCaps(c);
@@ -201,6 +219,7 @@ export default function App() {
         setConversations(convs.conversations ?? []);
         setArchivedConversations(archived.conversations ?? []);
         setKnowledgeCandidates(learning.candidates ?? []);
+        setAgentScorecards(scorecards.scorecards ?? []);
         const idx = (c.load_levels ?? []).indexOf(c.load_default);
         if (idx >= 0) setLoadIdx(idx);
 
@@ -291,6 +310,30 @@ export default function App() {
       setKnowledgeError(null);
     } catch (err) {
       setKnowledgeError(err.message);
+    }
+  };
+
+  const refreshScorecards = async () => {
+    try {
+      const result = await api.getAgentScorecards();
+      setAgentScorecards(result.scorecards ?? []);
+    } catch {
+      /* scorecards are advisory; a refresh failure must not block execution */
+    }
+  };
+
+  const evaluateCurrentRun = async (verdict, note) => {
+    if (!consoleRun?.id || isRunning(consoleRun) || evaluationBusy) return;
+    setEvaluationBusy(true);
+    setEvaluationError(null);
+    try {
+      const saved = await api.saveRunEvaluation(consoleRun.id, verdict, note);
+      setRunEvaluation(saved);
+      await refreshScorecards();
+    } catch (err) {
+      setEvaluationError(err.message);
+    } finally {
+      setEvaluationBusy(false);
     }
   };
 
@@ -533,6 +576,7 @@ export default function App() {
         subscriptions.current.delete(subscriptionKey);
         refreshConversations();
         window.setTimeout(refreshKnowledge, 250);
+        window.setTimeout(refreshScorecards, 250);
       }
     );
     subscriptions.current.set(subscriptionKey, unsubscribe);
@@ -1137,11 +1181,16 @@ export default function App() {
         onCreateAgent={() => setEditing({})}
         onEditAgent={setEditing}
         onOpenAgentMemory={openAgentMemory}
+        agentScorecards={agentScorecards}
         knowledgeCandidates={knowledgeCandidates}
         knowledgeBusy={knowledgeBusy}
         knowledgeError={knowledgeError}
         onAcceptKnowledge={(candidate) => reviewKnowledge(candidate, "accept")}
         onRejectKnowledge={(candidate) => reviewKnowledge(candidate, "reject")}
+        runEvaluation={runEvaluation}
+        evaluationBusy={evaluationBusy}
+        evaluationError={evaluationError}
+        onEvaluateRun={evaluateCurrentRun}
         mcpServers={mcpServers}
         health={health}
         onExport={exportBackup}

@@ -78,6 +78,14 @@ CREATE TABLE IF NOT EXISTS knowledge_candidates (
 );
 CREATE INDEX IF NOT EXISTS idx_knowledge_status_created
 ON knowledge_candidates(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS run_evaluations (
+    run_id TEXT PRIMARY KEY,
+    verdict TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
 """
 
 
@@ -288,6 +296,50 @@ def review_knowledge_candidate(candidate_id: int, status: str) -> dict:
     return result
 
 
+def save_run_evaluation(run_id: str, verdict: str, note: str = "") -> dict:
+    if verdict not in {"useful", "needs_work"}:
+        raise ValueError("invalid run verdict")
+    now = time.time()
+    with _connect() as conn:
+        run = conn.execute("SELECT status FROM jobs WHERE id=?", (run_id,)).fetchone()
+        if run is None:
+            raise ValueError("run not found")
+        if run["status"] not in {"done", "error", "cancelled"}:
+            raise ValueError("an active run cannot be evaluated")
+        conn.execute(
+            """
+            INSERT INTO run_evaluations (run_id, verdict, note, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(run_id) DO UPDATE SET
+                verdict=excluded.verdict,
+                note=excluded.note,
+                updated_at=excluded.updated_at
+            """,
+            (run_id, verdict, str(note or "")[:2_000], now, now),
+        )
+        row = conn.execute(
+            "SELECT * FROM run_evaluations WHERE run_id=?", (run_id,)
+        ).fetchone()
+    return dict(row)
+
+
+def get_run_evaluation(run_id: str) -> Optional[dict]:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM run_evaluations WHERE run_id=?", (run_id,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_run_evaluations(limit: int = 2_000) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM run_evaluations ORDER BY updated_at DESC LIMIT ?",
+            (max(1, min(int(limit), 10_000)),),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def get_job(job_id: str) -> Optional[dict]:
     with _connect() as conn:
         row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -360,6 +412,12 @@ def prune_old_jobs(max_age_days: int) -> int:
             "(SELECT id FROM jobs WHERE created_at < ?)",
             (cutoff,),
         )
+        for table in ("knowledge_candidates", "run_evaluations"):
+            conn.execute(
+                f"DELETE FROM {table} WHERE run_id IN "
+                "(SELECT id FROM jobs WHERE created_at < ?)",
+                (cutoff,),
+            )
         cur = conn.execute("DELETE FROM jobs WHERE created_at < ?", (cutoff,))
         return cur.rowcount
 
@@ -383,6 +441,11 @@ def delete_errored_jobs(only_interrupted: bool = False) -> int:
             f"DELETE FROM job_events WHERE job_id IN (SELECT id FROM jobs WHERE {where})",
             params,
         )
+        for table in ("knowledge_candidates", "run_evaluations"):
+            conn.execute(
+                f"DELETE FROM {table} WHERE run_id IN (SELECT id FROM jobs WHERE {where})",
+                params,
+            )
         cur = conn.execute(f"DELETE FROM jobs WHERE {where}", params)
         return cur.rowcount
 
@@ -524,6 +587,12 @@ def delete_conversation(conv_id: str) -> int:
             "(SELECT id FROM jobs WHERE conversation_id=?)",
             (conv_id,),
         )
+        for table in ("knowledge_candidates", "run_evaluations"):
+            conn.execute(
+                f"DELETE FROM {table} WHERE run_id IN "
+                "(SELECT id FROM jobs WHERE conversation_id=?)",
+                (conv_id,),
+            )
         cur = conn.execute("DELETE FROM jobs WHERE conversation_id=?", (conv_id,))
         conn.execute("DELETE FROM conversations WHERE id=?", (conv_id,))
         return cur.rowcount

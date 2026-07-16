@@ -24,6 +24,8 @@ Conductor is Roman's local control plane for Claude and Codex. One chat can run 
   an external model/tool call finishes before execution waits at the next safe checkpoint.
 - A reviewable Knowledge Inbox automatically proposes bounded experience from successful agent work.
   Nothing reaches runtime memory until it is accepted; rejected proposals never enter prompts.
+- Finished runs can be labelled `Useful result` or `Needs work` with a review note. Agent scorecards keep
+  technical completion separate from human usefulness and expose sample size before any adaptive routing.
 - Portable JSON backup of conversations, runs, agent definitions, agent memory, and learning proposals.
 - SQLite history with 90-day run retention. Legacy unthreaded runs are migrated into a visible imported thread.
 
@@ -85,6 +87,8 @@ Formal pytest discovery is limited to `backend/tests`; old `_..._test.py` live p
 - Cancel stops queued jobs immediately and terminates the active CLI process tree.
 - Retry clones only terminal runs and records `retry_of`; it never mutates the original evidence.
 - Automated learning is local, bounded and review-gated. Common secret-bearing runs are not proposed.
+- Human run evaluations are editable and local. Scorecards are advisory; the orchestrator does not use
+  them for routing until a later policy is explicitly enabled and adequately evaluated.
 - The archive action preserves history. Permanent deletion remains an API-level maintenance operation.
 - Secrets, databases, uploads, memory, virtual environments, and build output are ignored by Git.
 - The code viewer is read-only and workspace-scoped. It blocks traversal, binary/oversized files,

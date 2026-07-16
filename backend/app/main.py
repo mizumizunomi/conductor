@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import agents, config, history, jobs, knowledge, mcp, memory, verification, workspace
+from . import agents, config, evaluation, history, jobs, knowledge, mcp, memory, verification, workspace
 
 _log = logging.getLogger("conductor")
 
@@ -253,6 +253,11 @@ def list_agents():
     return {"agents": agents.list_agents()}
 
 
+@app.get("/api/agents/scorecards")
+def agent_scorecards():
+    return {"scorecards": evaluation.agent_scorecards()}
+
+
 @app.post("/api/agents")
 def save_agent(body: AgentRequest):
     """Create or update one of Conductor's own agents."""
@@ -446,7 +451,7 @@ def export_backup():
             row["memory"] = ""
         agent_rows.append(row)
     payload = {
-        "schema_version": 3,
+        "schema_version": 4,
         "generated_at": time.time(),
         "conversations": [
             {
@@ -463,6 +468,7 @@ def export_backup():
             status: history.list_knowledge_candidates(status=status, limit=10_000)
             for status in ("pending", "accepted", "rejected")
         },
+        "run_evaluations": history.list_run_evaluations(limit=10_000),
     }
     stamp = time.strftime("%Y%m%d-%H%M%S")
     return Response(
@@ -600,6 +606,26 @@ def retry_run(run_id: str):
     if conversation_id:
         history.touch_conversation(conversation_id, time.time())
     return job.to_dict()
+
+
+class RunEvaluationRequest(BaseModel):
+    verdict: str
+    note: str = Field(default="", max_length=2_000)
+
+
+@app.get("/api/runs/{run_id}/evaluation")
+def get_run_evaluation(run_id: str):
+    if jobs.JOBS.get(run_id) is None and history.get_job(run_id) is None:
+        raise HTTPException(404, "run not found")
+    return {"evaluation": history.get_run_evaluation(run_id)}
+
+
+@app.post("/api/runs/{run_id}/evaluation")
+def save_run_evaluation(run_id: str, body: RunEvaluationRequest):
+    try:
+        return history.save_run_evaluation(run_id, body.verdict, body.note)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.get("/api/runs/{run_id}/stream")

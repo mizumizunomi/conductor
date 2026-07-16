@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from app import agents, claude_runner, codex_runner, config, engines, history, jobs, knowledge, memory, orchestrator, procio
+from app import agents, claude_runner, codex_runner, config, engines, evaluation, history, jobs, knowledge, memory, orchestrator, procio
 
 
 @pytest.fixture(autouse=True)
@@ -231,6 +231,55 @@ def test_sensitive_run_is_not_proposed_as_agent_memory(monkeypatch):
     }
     assert knowledge.capture_from_run(snapshot) == []
     assert history.list_knowledge_candidates() == []
+
+
+def test_terminal_run_evaluation_is_durable_and_editable():
+    job = jobs.Job("chat", {"agent": "executor", "prompt": "ship it"})
+    job.status = "done"
+    job.finished_at = job.created_at + 2
+    job.persist()
+    first = history.save_run_evaluation(job.id, "useful", "worked")
+    second = history.save_run_evaluation(job.id, "needs_work", "missing test")
+    assert first["created_at"] == second["created_at"]
+    assert second["verdict"] == "needs_work"
+    assert history.get_run_evaluation(job.id)["note"] == "missing test"
+
+
+def test_active_run_cannot_be_evaluated():
+    job = jobs.Job("chat", {"agent": "executor"})
+    job.status = "running"
+    job.persist()
+    with pytest.raises(ValueError, match="active run"):
+        history.save_run_evaluation(job.id, "useful")
+
+
+def test_agent_scorecard_separates_completion_from_human_quality(monkeypatch):
+    monkeypatch.setattr(
+        agents,
+        "list_agents",
+        lambda: [{"id": "executor", "name": "Executor", "engine": "codex"}],
+    )
+    useful = jobs.Job("chat", {"agent": "executor"})
+    useful.status = "done"
+    useful.started_at = 10
+    useful.finished_at = 14
+    useful.counts = {"input_tokens": 8, "output_tokens": 3}
+    useful.persist()
+    history.save_run_evaluation(useful.id, "useful")
+
+    unhelpful = jobs.Job("chat", {"agent": "executor"})
+    unhelpful.status = "done"
+    unhelpful.started_at = 20
+    unhelpful.finished_at = 22
+    unhelpful.persist()
+    history.save_run_evaluation(unhelpful.id, "needs_work")
+
+    card = evaluation.agent_scorecards()[0]
+    assert card["runs"] == 2
+    assert card["operational_success_rate"] == 1.0
+    assert card["human_useful_rate"] == 0.5
+    assert card["avg_duration_sec"] == 3.0
+    assert card["routing_ready"] is False
 
 
 def test_claude_events_normalize_messages_and_tool_calls():

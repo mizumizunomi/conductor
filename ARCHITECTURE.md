@@ -41,6 +41,7 @@ The planner, verifier, and synthesis calls are always non-writing. Specialist wr
 | Agent definitions/policy | `agents/*.md` | versioned |
 | Agent notes | `agents/memory/*.md` | ignored runtime state |
 | Conversations, runs, events, telemetry, learning proposals | `backend/conductor.db` | ignored runtime state |
+| Human run verdicts and agent scorecards | verdicts in SQLite; scorecards derived | ignored runtime state |
 | Attachments | `backend/uploads/` | ignored, cleaned after 30 days |
 | Portable backup | browser-downloaded JSON | outside repo |
 
@@ -108,6 +109,14 @@ accepts only terminal snapshots, clones their parameters and stores `retry_of` o
 bounded objective, outcome, run id, changed-file evidence and confidence; obvious secret-bearing text is
 skipped. Candidates stay in SQLite with `pending`, `accepted`, or `rejected` status. Accepting appends a
 dated note through the existing bounded memory module. There is no direct generated-output-to-prompt path.
+
+## Evaluation loop
+
+Terminal runs accept an editable `useful` or `needs_work` human verdict with an optional bounded note.
+`evaluation.py` attributes direct runs to their selected agent and orchestration runs to contributing
+specialists, then derives operational completion, human usefulness, duration, token, and learning counts.
+These are descriptive scorecards, not a hidden reward function. `routing_ready` only indicates at least
+five human-reviewed runs; current planner prompts and routing remain unchanged.
 
 ## Recovery
 

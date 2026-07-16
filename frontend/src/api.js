@@ -97,6 +97,7 @@ export const pinConversation = (id, pinned) =>
     body: JSON.stringify({ pinned }),
   });
 export const listAgents = () => req("/api/agents");
+export const getAgentScorecards = () => req("/api/agents/scorecards");
 export const clearFailedRuns = () =>
   req("/api/runs/failed?only_interrupted=false", { method: "DELETE" });
 
@@ -148,6 +149,13 @@ export const cancelRun = (id) => req(`/api/runs/${id}/cancel`, { method: "POST" 
 export const pauseRun = (id) => req(`/api/runs/${id}/pause`, { method: "POST" });
 export const resumeRun = (id) => req(`/api/runs/${id}/resume`, { method: "POST" });
 export const retryRun = (id) => req(`/api/runs/${id}/retry`, { method: "POST" });
+export const getRunEvaluation = (id) => req(`/api/runs/${id}/evaluation`);
+export const saveRunEvaluation = (id, verdict, note = "") =>
+  req(`/api/runs/${id}/evaluation`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ verdict, note }),
+  });
 export const getRunHistory = (limit = 100) => req(`/api/runs/history?limit=${limit}`);
 
 export const sendChat = (body) =>
