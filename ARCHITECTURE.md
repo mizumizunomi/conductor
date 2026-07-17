@@ -17,6 +17,11 @@ GET/POST /api/verification
   -> discover an allowlisted project check id
   -> durable verify Job -> pytest or npm test/build/lint
   -> stream stdout and terminal status over the same SSE contract
+
+GET /api/provider-usage
+  -> Claude local OAuth session -> Anthropic usage endpoint
+  -> Codex local app-server -> account/rateLimits/read + account/usage/read
+  -> normalized remaining windows -> short in-memory cache
 ```
 
 The UI keeps one active run per conversation, so work can continue in a background thread while Roman opens another. Reopening a thread rebuilds the transcript from SQLite rather than trusting transient React state.
@@ -58,6 +63,12 @@ protocol is not a frontend dependency.
 
 Each model call contributes to aggregate input/output token and cost counters when the CLI reports them. Missing cost is left missing rather than estimated.
 
+Account limits are separate from per-run counters. `provider_usage.py` queries both local provider sessions
+in parallel and normalizes them into used/remaining percentage, active state, reset time and scope. The
+snapshot is cached briefly in memory and is not persisted. Claude's access token is read only for the
+outbound Anthropic request and is never serialized; Codex authentication stays inside its app-server.
+Failures remain provider-scoped `unavailable` states, so one provider cannot block workspace boot.
+
 For a writing run in a Git workspace, Conductor fingerprints dirty/untracked files immediately before and after the protected engine call. The resulting `changed_files` list shows the delta created during that run, including a file that was already dirty and changed again. It is an audit hint, not an automatic commit or proof that the code is correct.
 
 ### Workspace inspection API
@@ -85,7 +96,7 @@ per-workspace writer lock and process-tree timeout. Its stdout is visible in the
 ### Product shell
 
 The React shell keeps the execution data model unchanged but separates navigation concerns: threads on
-the left, Chat/Workspace in the center, and a tabbed Run/Agents/Learn/System Inspector on the right. Both side
+the left, Chat/Workspace in the center, and a tabbed Run/Agents/Learn/Usage/System Inspector on the right. Both side
 panes collapse without unmounting active job subscriptions; their preferences stay browser-local. The
 command palette indexes local actions, loaded threads and the agent registry - it performs existing UI
 actions and never adds a generic command-execution path.
@@ -130,6 +141,8 @@ five human-reviewed runs; current planner prompts and routing remain unchanged.
 
 - Single trusted local user; there is no authentication layer.
 - CLI reasoning traces are not exposed by the current headless protocols.
+- Claude account usage currently follows the local Claude Code OAuth `/usage` integration. A provider-side
+  protocol change degrades that card to unavailable; Conductor does not scrape browser sessions or guess limits.
 - Semantic/RAG retrieval is not enabled. The current automated layer is structured, bounded and review-gated;
   vector retrieval waits for a real corpus and evaluation set.
 - Automatic worktree/merge/push is not enabled. Writes are serialized, and repository-changing Git operations remain explicit user decisions.

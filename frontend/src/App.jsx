@@ -44,6 +44,9 @@ export default function App() {
   const [caps, setCaps] = useState(null);
   const [agents, setAgents] = useState([]);
   const [bootError, setBootError] = useState(null);
+  const [providerUsage, setProviderUsage] = useState(null);
+  const [providerUsageError, setProviderUsageError] = useState(null);
+  const [providerUsageRefreshing, setProviderUsageRefreshing] = useState(false);
 
   const [messages, setMessages] = useState([]);
   const [mainView, setMainView] = useState("chat");
@@ -233,6 +236,27 @@ export default function App() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const refreshProviderUsage = useCallback(async (force = false) => {
+    setProviderUsageRefreshing(true);
+    try {
+      const value = await api.getProviderUsage(force);
+      setProviderUsage(value);
+      setProviderUsageError(null);
+    } catch (err) {
+      setProviderUsageError(err.message);
+    } finally {
+      setProviderUsageRefreshing(false);
+    }
+  }, []);
+
+  // Provider windows are account state rather than run telemetry. Refresh them
+  // independently so an unavailable provider never blocks the workspace boot.
+  useEffect(() => {
+    refreshProviderUsage();
+    const timer = window.setInterval(() => refreshProviderUsage(), 60_000);
+    return () => window.clearInterval(timer);
+  }, [refreshProviderUsage]);
 
   // Close any open SSE stream when the app unmounts.
   useEffect(
@@ -577,6 +601,7 @@ export default function App() {
         refreshConversations();
         window.setTimeout(refreshKnowledge, 250);
         window.setTimeout(refreshScorecards, 250);
+        window.setTimeout(() => refreshProviderUsage(true), 400);
       }
     );
     subscriptions.current.set(subscriptionKey, unsubscribe);
@@ -737,6 +762,12 @@ export default function App() {
     }
   };
 
+  const openUsage = () => {
+    setInspectorTab("usage");
+    setInspectorOpen(true);
+    if (window.matchMedia("(max-width: 1200px)").matches) setMobilePane("telemetry");
+  };
+
   const commandItems = [
     { id: "new-chat", label: "New thread", hint: "Start a clean conversation", group: "Action", icon: "chat", keywords: "новый чат", onSelect: newConversation },
     { id: "view-chat", label: "Open Chat", hint: "Conversation and composer", group: "View", icon: "chat", onSelect: () => setMainView("chat") },
@@ -746,6 +777,7 @@ export default function App() {
     { id: "toggle-inspector", label: `${inspectorOpen ? "Hide" : "Show"} inspector`, hint: "Shortcut Ctrl \\", group: "Layout", icon: "panel", onSelect: toggleInspector },
     { id: "create-agent", label: "Create agent", hint: "Add a saved specialist role", group: "Action", icon: "agent", onSelect: () => { setInspectorOpen(true); setInspectorTab("agents"); setEditing({}); } },
     { id: "knowledge-inbox", label: "Open knowledge inbox", hint: `${knowledgeCandidates.length} learning proposals`, group: "Agent", icon: "agent", keywords: "memory learning knowledge память обучение", onSelect: () => { setInspectorOpen(true); setInspectorTab("knowledge"); } },
+    { id: "provider-usage", label: "Open provider usage", hint: "Claude and Codex remaining limits", group: "System", icon: "action", keywords: "usage limits claude codex лимиты", onSelect: openUsage },
     { id: "export", label: "Export backup", hint: "Download local workspace snapshot", group: "System", icon: "export", onSelect: exportBackup },
     ...visibleConversations.slice(0, 6).map((conversation) => ({
       id: `thread-${conversation.id}`,
@@ -893,6 +925,19 @@ export default function App() {
             <kbd>Ctrl P</kbd>
           </button>
           <span className="spacer" />
+          <div className="header-usage" aria-label="Remaining provider limits">
+            {(providerUsage?.providers || []).map((provider) => (
+              <button
+                className={`usage-pill ${provider.id} ${provider.status}`}
+                key={provider.id}
+                onClick={openUsage}
+                title={`${provider.label}: ${provider.remaining_percent == null ? "usage unavailable" : `${provider.remaining_percent}% remaining`}`}
+              >
+                <span>{provider.label}</span>
+                <strong>{provider.remaining_percent == null ? "—" : `${Math.round(provider.remaining_percent)}%`}</strong>
+              </button>
+            ))}
+          </div>
           {run && <span className={`header-run-state ${run.status}`}><span className={`dot ${isRunning(run) ? "run" : run.status === "done" ? "ok" : "err"}`} />run #{run.id} · {run.status}</span>}
           {messages.some((m) => m.role === "error") && (
             <button className="chrome-icon error" onClick={clearFailed} title="Убрать ошибки из истории" aria-label="Очистить ошибки">
@@ -1033,7 +1078,7 @@ export default function App() {
 
           {/* Workspace (folder tab) + agent + three dials + speed. */}
           <div className="controls">
-            <div className="ctrl">
+            <div className="ctrl workspace-ctrl">
               <label title="Папка, в которой работает агент (как рабочая папка в VS Code)">
                 Workspace
               </label>
@@ -1047,7 +1092,7 @@ export default function App() {
               </select>
             </div>
 
-            <div className="ctrl">
+            <div className="ctrl access-ctrl">
               <label title="Права этого конкретного прогона">Access</label>
               <select value={sandbox} onChange={(e) => setSandbox(e.target.value)}>
                 <option value="read-only">только чтение</option>
@@ -1055,7 +1100,7 @@ export default function App() {
               </select>
             </div>
 
-            <div className="ctrl">
+            <div className="ctrl context-ctrl">
               <label>Context</label>
               <button
                 className="attach-btn"
@@ -1077,7 +1122,7 @@ export default function App() {
               />
             </div>
 
-            <div className="ctrl">
+            <div className="ctrl role-ctrl">
               <label>Role</label>
               <select value={agentId} onChange={(e) => onAgentChange(e.target.value)}>
                 <option value="">Claude - оркестратор (auto)</option>
@@ -1118,7 +1163,7 @@ export default function App() {
               </>
             )}
 
-            <div className="ctrl">
+            <div className="ctrl effort-ctrl">
               <label>Effort</label>
               <input
                 type="range"
@@ -1193,6 +1238,10 @@ export default function App() {
         onEvaluateRun={evaluateCurrentRun}
         mcpServers={mcpServers}
         health={health}
+        providerUsage={providerUsage}
+        providerUsageError={providerUsageError}
+        providerUsageRefreshing={providerUsageRefreshing}
+        onRefreshProviderUsage={() => refreshProviderUsage(true)}
         onExport={exportBackup}
         onPauseRun={pauseActiveRun}
         onResumeRun={resumeActiveRun}

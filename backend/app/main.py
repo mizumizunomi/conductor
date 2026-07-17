@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import agents, config, evaluation, history, jobs, knowledge, mcp, memory, verification, workspace
+from . import agents, config, evaluation, history, jobs, knowledge, mcp, memory, provider_usage, verification, workspace
 
 _log = logging.getLogger("conductor")
 
@@ -131,6 +131,12 @@ def capabilities():
         "claude_effort_map": config.CLAUDE_EFFORT_MAP,
         "codex_effort_map": config.CODEX_EFFORT_MAP,
     }
+
+
+@app.get("/api/provider-usage")
+def get_provider_usage(refresh: bool = False):
+    """Live remaining Claude and Codex account windows, sourced locally."""
+    return provider_usage.snapshot(force=refresh)
 
 
 # ---- workspaces (the folder tab an agent runs in, Phase 10) ------------------

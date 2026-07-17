@@ -34,5 +34,10 @@ shortcuts, telemetry and machine state.
 - Sidebars are collapsible and preferences persist locally.
 - 150-200ms color/opacity transitions; no layout-shifting scale effects.
 - Every live state includes text or icon in addition to color.
+- Provider capacity is always expressed as `% left`, with source, window state and reset time available in
+  the Usage Inspector. Never infer or animate a fake number when provider data is unavailable.
+- Native selects declare a dark color scheme and explicit option foreground/background colors.
+- Below 780px composer controls become a two-column grid; Workspace, Role and Effort span both columns so
+  long agent labels cannot collide with adjacent controls.
 - Minimum 44px touch targets at mobile breakpoints and visible keyboard focus everywhere.
 - Reduced-motion preference disables non-essential transitions and pulse animations.

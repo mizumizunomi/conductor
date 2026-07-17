@@ -19,7 +19,10 @@ Conductor is Roman's local control plane for Claude and Codex. One chat can run 
 - Project-defined pytest/npm test/build/lint checks can be started from the Workspace Console with
   live output and cancellation. The browser can only select commands discovered by the backend.
 - Desktop product shell with collapsible thread/inspector panes, persisted layout preferences,
-  a searchable command palette, quick-start task presets and a tabbed Run/Agents/Learn/System inspector.
+  a searchable command palette, quick-start task presets and a tabbed Run/Agents/Learn/Usage/System inspector.
+- Live Claude and Codex account-capacity meters. Claude windows come from the same local OAuth usage
+  source as Claude Code `/usage`; Codex windows come from its local app-server. Missing provider data is
+  shown as unavailable rather than estimated.
 - The Run inspector exposes the validated orchestration DAG and live node state. Pause is cooperative:
   an external model/tool call finishes before execution waits at the next safe checkpoint.
 - A reviewable Knowledge Inbox automatically proposes bounded experience from successful agent work.
@@ -91,6 +94,8 @@ Formal pytest discovery is limited to `backend/tests`; old `_..._test.py` live p
   them for routing until a later policy is explicitly enabled and adequately evaluated.
 - The archive action preserves history. Permanent deletion remains an API-level maintenance operation.
 - Secrets, databases, uploads, memory, virtual environments, and build output are ignored by Git.
+- Provider credentials remain local: usage adapters read existing CLI sessions in memory, call only the
+  matching provider, and never include tokens in API responses, logs, SQLite, or backups.
 - The code viewer is read-only and workspace-scoped. It blocks traversal, binary/oversized files,
   `.env`, credentials, private keys, and common generated dependency directories.
 - Verification accepts a discovered check id, never raw shell text. Only pytest and existing
@@ -113,7 +118,10 @@ composer.
 
 Use `Ctrl/Cmd+P` for the command palette (actions, threads and agents), `Ctrl/Cmd+B` to toggle the
 thread sidebar, `Ctrl/Cmd+\\` to toggle Inspector, and `Alt+1..4` to switch Workspace tabs. The
-composer grows with the prompt and both side-panel preferences persist in local storage. The Learn tab
-reviews automatic agent-memory proposals; `Accept to memory` is the only promotion path.
+composer grows with the prompt and both side-panel preferences persist in local storage. At narrow widths,
+Role and Workspace selectors own a full row and native option menus use an explicit dark color scheme.
+The Learn tab reviews automatic agent-memory proposals; `Accept to memory` is the only promotion path.
+The Usage tab shows each active/inactive provider window, remaining percentage, reset time, source and
+last refresh; compact header meters open the same detail view.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for data flow and recovery details, and [PLAN.md](PLAN.md) for project history.

@@ -18,6 +18,8 @@ async function req(path, options) {
 
 export const getHealth = () => req("/api/health");
 export const getCapabilities = () => req("/api/capabilities");
+export const getProviderUsage = (refresh = false) =>
+  req(`/api/provider-usage?refresh=${refresh}`);
 export const getWorkspaces = () => req("/api/workspaces");
 export const getMcpServers = () => req("/api/mcp");
 

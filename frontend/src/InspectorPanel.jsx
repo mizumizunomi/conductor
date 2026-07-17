@@ -12,6 +12,111 @@ function formatMetric(key, value) {
   return new Intl.NumberFormat("en-US", { notation: Number(value) > 99_999 ? "compact" : "standard" }).format(value);
 }
 
+function formatPlan(provider) {
+  if (!provider?.plan) return "Account plan";
+  if (provider.id === "claude") return `Claude ${provider.plan}`;
+  if (provider.plan === "prolite") return "ChatGPT account";
+  return provider.plan.replaceAll("_", " ");
+}
+
+function formatReset(value) {
+  if (!value) return "window inactive";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "reset time unavailable";
+  return `resets ${date.toLocaleString(undefined, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  })}`;
+}
+
+function ProviderUsage({ snapshot, error, refreshing, onRefresh }) {
+  const providers = snapshot?.providers || [];
+  return (
+    <section className="usage-center" aria-labelledby="usage-center-title">
+      <div className="usage-center-head">
+        <div>
+          <span className="eyebrow">Account capacity</span>
+          <strong id="usage-center-title">Provider usage</strong>
+          <small>Live remaining windows from your local provider sessions.</small>
+        </div>
+        <button className="usage-refresh" onClick={onRefresh} disabled={refreshing}>
+          <svg viewBox="0 0 24 24" aria-hidden="true" className={`icon ${refreshing ? "spinning" : ""}`}><path d="M20 7v5h-5M4 17v-5h5" /><path d="M18.5 9A7 7 0 0 0 6 6.5L4 9m2 6a7 7 0 0 0 12 2.5L20 15" /></svg>
+          {refreshing ? "Checking" : "Refresh"}
+        </button>
+      </div>
+
+      {error && <div className="usage-global-error" role="alert">{error}</div>}
+      {!providers.length && !error && (
+        <div className="usage-loading"><span className="dot run" />Reading Claude and Codex limits…</div>
+      )}
+
+      <div className="provider-list">
+        {providers.map((provider) => (
+          <article className={`provider-card ${provider.id}`} key={provider.id}>
+            <div className="provider-head">
+              <span className={`provider-glyph ${provider.id}`}>{provider.id === "claude" ? "C" : "X"}</span>
+              <div>
+                <strong>{provider.label}</strong>
+                <small>{formatPlan(provider)} · {provider.source}</small>
+              </div>
+              <span className={`provider-capacity ${provider.status}`}>
+                {provider.remaining_percent == null ? "—" : `${Math.round(provider.remaining_percent)}% left`}
+              </span>
+            </div>
+
+            {provider.status !== "available" ? (
+              <div className="provider-error">
+                <strong>Usage unavailable</strong>
+                <span>{provider.error || `Open ${provider.label} and check /usage.`}</span>
+              </div>
+            ) : (
+              <div className="usage-windows">
+                {(provider.windows || []).map((window) => (
+                  <div className={`usage-window ${window.active ? "" : "inactive"}`} key={window.id}>
+                    <div className="usage-window-head">
+                      <span>{window.label}</span>
+                      <strong>{Math.round(window.remaining_percent)}% left</strong>
+                    </div>
+                    <div className="usage-track" aria-label={`${window.label}: ${window.remaining_percent}% remaining`}>
+                      <span style={{ width: `${window.remaining_percent}%` }} />
+                    </div>
+                    <div className="usage-window-meta">
+                      <span>{Math.round(window.used_percent)}% used</span>
+                      <span>{formatReset(window.resets_at)}</span>
+                    </div>
+                  </div>
+                ))}
+                {!provider.windows?.length && <div className="provider-error"><span>No numeric windows reported.</span></div>}
+              </div>
+            )}
+
+            {provider.id === "codex" && provider.account_usage?.lifetime_tokens != null && (
+              <div className="provider-stats">
+                <span><b>{formatMetric("tokens", provider.account_usage.lifetime_tokens)}</b> lifetime tokens</span>
+                <span><b>{provider.account_usage.current_streak_days ?? "—"}</b> day streak</span>
+                <span><b>{provider.reset_credits ?? 0}</b> reset credits</span>
+              </div>
+            )}
+            {provider.id === "claude" && provider.extra_usage && (
+              <div className="provider-stats">
+                <span><b>{provider.extra_usage.enabled ? "On" : "Off"}</b> extra usage</span>
+                <span><b>{provider.windows?.length || 0}</b> tracked windows</span>
+              </div>
+            )}
+          </article>
+        ))}
+      </div>
+
+      {snapshot?.captured_at && (
+        <div className="usage-freshness">Last checked {new Date(snapshot.captured_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</div>
+      )}
+    </section>
+  );
+}
+
 function planStepStatus(run, plannedStep) {
   const execution = (run?.steps || []).find((step) => step.plan_step_id === plannedStep.id);
   if (execution) return execution.status;
@@ -77,6 +182,10 @@ export default function InspectorPanel({
   onEvaluateRun,
   mcpServers,
   health,
+  providerUsage,
+  providerUsageError,
+  providerUsageRefreshing,
+  onRefreshProviderUsage,
   onExport,
   onPauseRun,
   onResumeRun,
@@ -103,6 +212,7 @@ export default function InspectorPanel({
     run: "Run intelligence",
     agents: "Agent roster",
     knowledge: "Knowledge inbox",
+    usage: "Provider usage",
     system: "System status",
   }[tab] || "Inspector";
   const scorecardByAgent = useMemo(
@@ -131,7 +241,7 @@ export default function InspectorPanel({
       </div>
 
       <div className="inspector-tabs" role="tablist" aria-label="Inspector sections">
-        {[["run", "Run"], ["agents", `Agents ${agents.length}`], ["knowledge", `Learn ${knowledgeCandidates.length}`], ["system", "System"]].map(([id, label]) => (
+        {[["run", "Run"], ["agents", `Agents ${agents.length}`], ["knowledge", `Learn ${knowledgeCandidates.length}`], ["usage", "Usage"], ["system", "System"]].map(([id, label]) => (
           <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "active" : ""} onClick={() => onTabChange(id)}>{label}</button>
         ))}
       </div>
@@ -328,6 +438,15 @@ export default function InspectorPanel({
               );
             })}
           </section>
+        )}
+
+        {tab === "usage" && (
+          <ProviderUsage
+            snapshot={providerUsage}
+            error={providerUsageError}
+            refreshing={providerUsageRefreshing}
+            onRefresh={onRefreshProviderUsage}
+          />
         )}
 
         {tab === "system" && (
