@@ -8,7 +8,9 @@ Conductor is Roman's local control plane for Claude and Codex. One chat can run 
 - Direct Claude/Codex runs plus automatic multi-agent orchestration.
 - Explicit composer roles: `Claude - оркестратор` is the default; `Codex - исполнитель` is a
   direct workspace-write continuity path when Claude is unavailable.
-- Per-agent engine, model, effort, maximum sandbox, Claude tool allow/deny policy, and persistent notes.
+- Engine-specific Effort controls: Claude exposes Low/Medium/High/Extra High/Max/Ultracode plus
+  independent Thinking; Codex exposes Light/Medium/High/Extra High/Ultra plus independent Fast.
+- Per-agent engine, model, effort, Claude Thinking default, maximum sandbox, tool policy, and persistent notes.
 - Per-run read-only or workspace-write grant. The effective permission is the least privileged intersection of the run grant and agent maximum.
 - Bounded parallel jobs, serialized writers per workspace, visible terminal mode, cooperative pause/resume,
   cancellation, retry with provenance, SSE progress, tokens/cost, and changed-file artifacts.
@@ -123,6 +125,8 @@ Use `Ctrl/Cmd+P` for the command palette (actions, threads and agents), `Ctrl/Cm
 thread sidebar, `Ctrl/Cmd+\\` to toggle Inspector, and `Alt+1..4` to switch Workspace tabs. The
 composer grows with the prompt and both side-panel preferences persist in local storage. At narrow widths,
 Role and Workspace selectors own a full row and native option menus use an explicit dark color scheme.
+Effort is a provider-specific selector rather than a shared slider; the adjacent mode switch becomes
+Thinking for Claude and Fast for Codex, so unsupported combinations are not shown.
 The Learn tab reviews automatic agent-memory proposals; `Accept to memory` is the only promotion path.
 The Usage tab shows each active/inactive provider window, remaining percentage, reset time, source and
 last refresh; compact header meters open the same detail view. The composer also shows capacity for the

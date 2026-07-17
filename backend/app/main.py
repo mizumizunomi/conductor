@@ -86,8 +86,9 @@ class ChatRequest(BaseModel):
     # baked in here.
     engine: str | None = None       # claude | codex
     model: str | None = None        # sonnet | opus | full id | gpt-5.6-sol
-    load: str | None = None         # low | medium | high | ultracode
+    load: str | None = None         # engine-specific effort profile
     speed: str | None = None        # standard | fast
+    thinking: bool | None = None    # Claude only; independent from effort
     visible_console: bool = False
     # Codex only. Left at read-only unless the caller explicitly wants writes.
     sandbox: str | None = None      # read-only | workspace-write | danger-full-access
@@ -110,6 +111,7 @@ class AgentRequest(BaseModel):
     engine: str = "claude"
     model: str = ""
     effort: str = ""
+    thinking: bool | None = None
     permission_mode: str = ""
     sandbox: str = ""  # codex only: read-only | workspace-write | danger-full-access
     tools: list[str] = Field(default_factory=list)
@@ -124,12 +126,45 @@ def capabilities():
         "engines": list(jobs.engines.ENGINES),
         "claude_models": config.CLAUDE_MODELS,
         "codex_model": config.CODEX_DEFAULT_MODEL,
-        "load_levels": config.LOAD_LEVELS,
+        # `load_levels` is retained for older frontends. New clients use the
+        # provider contract below and never render one shared scale.
+        "load_levels": config.CLAUDE_LOAD_LEVELS,
         "load_default": config.LOAD_DEFAULT,
         "speed_levels": config.SPEED_LEVELS,
         "speed_default": config.SPEED_DEFAULT,
         "claude_effort_map": config.CLAUDE_EFFORT_MAP,
         "codex_effort_map": config.CODEX_EFFORT_MAP,
+        "effort_profiles": {
+            "claude": {
+                "levels": config.CLAUDE_LOAD_LEVELS,
+                "default": config.LOAD_DEFAULTS["claude"],
+                "labels": {
+                    "low": "Low",
+                    "medium": "Medium",
+                    "high": "High",
+                    "extra_high": "Extra High",
+                    "max": "Max",
+                    "ultracode": "Ultracode",
+                },
+                "native_map": config.CLAUDE_EFFORT_MAP,
+            },
+            "codex": {
+                "levels": config.CODEX_LOAD_LEVELS,
+                "default": config.LOAD_DEFAULTS["codex"],
+                "labels": {
+                    "low": "Light",
+                    "medium": "Medium",
+                    "high": "High",
+                    "xhigh": "Extra High",
+                    "ultra": "Ultra",
+                },
+                "native_map": config.CODEX_EFFORT_MAP,
+            },
+        },
+        "engine_modes": {
+            "claude": {"control": "thinking", "default": config.CLAUDE_THINKING_DEFAULT},
+            "codex": {"control": "fast", "default": False},
+        },
     }
 
 
@@ -276,6 +311,7 @@ def save_agent(body: AgentRequest):
             engine=body.engine,
             model=body.model,
             effort=body.effort,
+            thinking=body.thinking,
             permission_mode=body.permission_mode,
             sandbox=body.sandbox,
             tools=body.tools,
@@ -370,8 +406,16 @@ def create_chat(body: ChatRequest):
     # None means "not chosen" - the agent definition or the default fills it in.
     if body.engine is not None and body.engine not in jobs.engines.ENGINES:
         raise HTTPException(400, f"unknown engine: {body.engine}")
-    if body.load is not None and body.load not in config.LOAD_LEVELS:
-        raise HTTPException(400, f"unknown load level: {body.load}")
+    definition = agents.get_agent(body.agent) if body.agent else None
+    effective_engine = body.engine or (definition or {}).get("engine") or "claude"
+    if body.load is not None and body.load not in config.effort_levels(effective_engine):
+        raise HTTPException(400, f"unknown {effective_engine} effort level: {body.load}")
+    if body.speed is not None and body.speed not in config.SPEED_LEVELS:
+        raise HTTPException(400, f"unknown speed: {body.speed}")
+    if body.speed == "fast" and effective_engine != "codex":
+        raise HTTPException(400, "fast mode is available only for codex")
+    if body.thinking is not None and effective_engine != "claude":
+        raise HTTPException(400, "thinking mode is available only for claude")
     # Validate here rather than let an arbitrary string reach the CLI argv.
     if body.sandbox is not None and body.sandbox not in config.CODEX_SANDBOX_MODES:
         raise HTTPException(400, f"unknown sandbox mode: {body.sandbox}")
@@ -406,7 +450,7 @@ def create_chat(body: ChatRequest):
         payload["attachments"] = clean_attachments
     # Fail fast on an unknown agent instead of silently running the raw prompt
     # with no system prompt at all.
-    if body.agent and agents.get_agent(body.agent) is None:
+    if body.agent and definition is None:
         raise HTTPException(404, f"unknown agent: {body.agent}")
     # Either Roman picks the agent or the plan does; honouring one and ignoring
     # the other silently would be worse than refusing.

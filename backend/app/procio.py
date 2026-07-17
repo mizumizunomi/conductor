@@ -65,6 +65,7 @@ def popen_stream(
     input_text: Optional[str] = None,
     visible_console: bool = False,
     cancel_event: Optional[threading.Event] = None,
+    env_overrides: Optional[dict[str, str]] = None,
 ) -> tuple[int, list[str]]:
     """Run a process, stream stdout (stderr merged) line-by-line, return (rc, lines).
 
@@ -77,9 +78,11 @@ def popen_stream(
     child is wrapped in ``cmd /c … > <tee-file>`` and we tail that file. Both
     requirements are met: the window is on screen AND the output reaches the UI.
     """
+    child_env = {**_UTF8_ENV, **(env_overrides or {})}
+
     if visible_console:
         return _popen_visible(
-            args, cwd, on_line, timeout_sec, input_text, cancel_event
+            args, cwd, on_line, timeout_sec, input_text, cancel_event, child_env
         )
 
     proc = subprocess.Popen(
@@ -92,7 +95,7 @@ def popen_stream(
         encoding="utf-8",
         errors="replace",
         bufsize=1,
-        env=_UTF8_ENV,
+        env=child_env,
     )
 
     if input_text is not None:
@@ -154,6 +157,7 @@ def _popen_visible(
     timeout_sec: int,
     input_text: Optional[str],
     cancel_event: Optional[threading.Event],
+    child_env: dict[str, str],
 ) -> tuple[int, list[str]]:
     """Run the child in a visible console while still capturing its output.
 
@@ -194,7 +198,7 @@ def _popen_visible(
     proc = subprocess.Popen(
         cmdline,
         cwd=cwd,
-        env=_UTF8_ENV,
+        env=child_env,
         creationflags=CREATE_NEW_CONSOLE,
     )
 

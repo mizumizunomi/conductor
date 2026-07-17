@@ -7,16 +7,7 @@ import Markdown from "./Markdown.jsx";
 import WorkspaceConsole from "./WorkspaceConsole.jsx";
 import { isRunning, resolveRunRouting, runsToMessages, sumCounts } from "./runState.js";
 import { capacityState } from "./usageState.js";
-
-// UI labels for the load dial. The backend owns the real level list
-// (/api/capabilities) and the per-engine effort translation; this map only
-// supplies display names, so an unknown level still renders as its raw key.
-const LOAD_LABEL = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  ultracode: "Ultracode",
-};
+import { effortOptions, effortTitle, normalizeEffort } from "./effortState.js";
 
 const QUICK_STARTS = [
   { label: "Build a feature", prompt: "Изучи выбранный проект, предложи краткий план и реализуй следующую фичу: " },
@@ -32,12 +23,6 @@ function storedBoolean(key, fallback) {
   } catch {
     return fallback;
   }
-}
-
-// Claude fast mode is Opus-only (PLAN.md §6); Codex has a native fast tier.
-function speedAvailable(engine, model) {
-  if (engine === "codex") return true;
-  return model === "opus";
 }
 
 export default function App() {
@@ -59,8 +44,11 @@ export default function App() {
   const [prompt, setPrompt] = useState("");
   const [engine, setEngine] = useState("claude");
   const [model, setModel] = useState("sonnet");
-  const [loadIdx, setLoadIdx] = useState(2); // default "high"
+  // Each engine remembers its own scale. Switching providers must never
+  // reinterpret one numeric slider index as a different provider level.
+  const [loadByEngine, setLoadByEngine] = useState({ claude: "high", codex: "high" });
   const [speed, setSpeed] = useState("standard");
+  const [thinking, setThinking] = useState(true);
   const [visibleConsole, setVisibleConsole] = useState(true);
   const [sandbox, setSandbox] = useState("read-only");
   const [advanced, setAdvanced] = useState(false);
@@ -106,8 +94,9 @@ export default function App() {
   const activeConvRef = useRef(null);
   const promptRef = useRef(null);
 
-  const loadLevels = caps?.load_levels ?? ["low", "medium", "high", "ultracode"];
-  const load = loadLevels[loadIdx] ?? "high";
+  const activeEffortOptions = effortOptions(caps, engine);
+  const load = normalizeEffort(caps, engine, loadByEngine[engine]);
+  const loadLabel = activeEffortOptions.find((option) => option.value === load)?.label ?? load;
   const run = activeConv ? runsByConv[activeConv] : null;
   const consoleRun = inspectedRun || run;
   const busy = submitting || isRunning(run);
@@ -224,8 +213,11 @@ export default function App() {
         setArchivedConversations(archived.conversations ?? []);
         setKnowledgeCandidates(learning.candidates ?? []);
         setAgentScorecards(scorecards.scorecards ?? []);
-        const idx = (c.load_levels ?? []).indexOf(c.load_default);
-        if (idx >= 0) setLoadIdx(idx);
+        setLoadByEngine({
+          claude: c.effort_profiles?.claude?.default ?? c.load_default ?? "high",
+          codex: c.effort_profiles?.codex?.default ?? c.load_default ?? "high",
+        });
+        setThinking(c.engine_modes?.claude?.default ?? true);
 
         // Open the most recently updated thread so a reload lands back where
         // Roman left off (Claude/Codex-web style), not on a blank page.
@@ -273,21 +265,20 @@ export default function App() {
   }, [messages, run?.logs?.length]);
 
   // Switching to Codex pins the model to its single id; switching back to
-  // Claude restores a valid Claude model. Also drop `fast` when the new
-  // combination cannot serve it.
+  // Claude restores a valid Claude model. Fast is Codex-only, so switching
+  // back to Claude also returns that independent axis to Standard.
   const onEngineChange = (next) => {
     if (agentId === "__codex_direct__" && next !== "codex") setAgentId("");
     setEngine(next);
     setDialsOverridden(true);
     const nextModel = next === "codex" ? caps?.codex_model ?? "gpt-5.6-sol" : "sonnet";
     setModel(nextModel);
-    if (!speedAvailable(next, nextModel)) setSpeed("standard");
+    if (next !== "codex") setSpeed("standard");
   };
 
   const onModelChange = (next) => {
     setModel(next);
     setDialsOverridden(true);
-    if (!speedAvailable(engine, next)) setSpeed("standard");
   };
 
   // Selecting an agent adopts its declared engine/model/effort in the UI and
@@ -310,8 +301,10 @@ export default function App() {
     if (!def) return;
     if (def.engine) setEngine(def.engine);
     setModel(def.model || (def.engine === "codex" ? caps?.codex_model ?? "gpt-5.6-sol" : "sonnet"));
-    const idx = loadLevels.indexOf(def.effort);
-    if (idx >= 0) setLoadIdx(idx);
+    const defEngine = def.engine || "claude";
+    const normalized = normalizeEffort(caps, defEngine, def.effort);
+    setLoadByEngine((current) => ({ ...current, [defEngine]: normalized }));
+    if (defEngine === "claude") setThinking(def.thinking ?? true);
   };
 
   // ---- conversations (threads) ----
@@ -643,7 +636,8 @@ export default function App() {
         engine: routing.engine,
         model: routing.useAgentDefaults ? undefined : model,
         load: routing.useAgentDefaults ? undefined : load,
-        speed,
+        speed: engine === "codex" ? speed : "standard",
+        thinking: routing.useAgentDefaults || engine !== "claude" ? undefined : thinking,
         visible_console: visibleConsole,
         cwd: cwd || undefined,
         images: attachments.length ? attachments.map((a) => a.path) : undefined,
@@ -658,7 +652,7 @@ export default function App() {
       setMessages((m) => [...m, { role: "error", text: err.message }]);
       setSubmitting(false);
     }
-  }, [prompt, busy, engine, model, load, speed, visibleConsole, agentId, dialsOverridden, cwd, attachments, activeConv, sandbox]);
+  }, [prompt, busy, engine, model, load, speed, thinking, visibleConsole, agentId, dialsOverridden, cwd, attachments, activeConv, sandbox]);
 
   const applyControlledSnapshot = (snapshot) => {
     const conversationId = snapshot?.params?.conversation_id;
@@ -727,7 +721,6 @@ export default function App() {
     }
   };
 
-  const canFast = speedAvailable(engine, model);
   const statusDot = bootError ? "err" : anyBusy ? "run" : health?.ok ? "ok" : "";
   const normalizedQuery = conversationQuery.trim().toLocaleLowerCase("ru");
   const visibleConversations = normalizedQuery
@@ -1030,7 +1023,7 @@ export default function App() {
             <div className="live-run-card" role="status" aria-live="polite">
               <div className="live-run-head">
                 <span className="live-run-icon"><span className="dot run" /></span>
-                <div><strong>{run?.status === "queued" ? "Preparing execution" : run?.status === "pausing" ? "Pausing after current call" : run?.status === "paused" ? "Execution paused" : currentRunStep?.name || "Agent is working"}</strong><small>run #{run?.id || "…"} · {engine} · {LOAD_LABEL[load] ?? load}</small></div>
+                <div><strong>{run?.status === "queued" ? "Preparing execution" : run?.status === "pausing" ? "Pausing after current call" : run?.status === "paused" ? "Execution paused" : currentRunStep?.name || "Agent is working"}</strong><small>run #{run?.id || "…"} · {engine} · {loadLabel}</small></div>
                 <button onClick={() => setMainView("workspace")}>Open workspace</button>
               </div>
               <div className="live-progress"><span style={{ width: `${runProgress}%` }} /></div>
@@ -1094,7 +1087,7 @@ export default function App() {
             </div>
           )}
 
-          {/* Workspace (folder tab) + agent + three dials + speed. */}
+          {/* Workspace + role + provider-specific effort/mode controls. */}
           <div className="controls">
             <div className="ctrl workspace-ctrl">
               <label title="Папка, в которой работает агент (как рабочая папка в VS Code)">
@@ -1181,37 +1174,57 @@ export default function App() {
               </>
             )}
 
-            <div className="ctrl effort-ctrl">
+            <div className={`ctrl effort-ctrl ${engine}`}>
               <label>Effort</label>
-              <input
-                type="range"
-                min="0"
-                max={loadLevels.length - 1}
-                step="1"
-                value={loadIdx}
+              <select
+                className="effort-select"
+                value={load}
+                title={effortTitle(caps, engine, load)}
                 onChange={(e) => {
-                  setLoadIdx(Number(e.target.value));
+                  const next = e.target.value;
+                  setLoadByEngine((current) => ({ ...current, [engine]: next }));
                   setDialsOverridden(true);
                 }}
-              />
-              <span className="load-name">{LOAD_LABEL[load] ?? load}</span>
+              >
+                {activeEffortOptions.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className={`ctrl runtime-mode-ctrl ${engine}`}>
+              <label>Mode</label>
+              {engine === "claude" ? (
+                <button
+                  type="button"
+                  className={`mode-switch ${thinking ? "on" : ""}`}
+                  aria-pressed={thinking}
+                  title="Extended thinking - independent from Effort"
+                  onClick={() => {
+                    setThinking((value) => !value);
+                    setDialsOverridden(true);
+                  }}
+                >
+                  <i aria-hidden="true" /> Thinking <small>{thinking ? "On" : "Off"}</small>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={`mode-switch ${speed === "fast" ? "on" : ""}`}
+                  aria-pressed={speed === "fast"}
+                  title="Codex Fast service tier"
+                  onClick={() => {
+                    setSpeed((value) => value === "fast" ? "standard" : "fast");
+                    setDialsOverridden(true);
+                  }}
+                >
+                  <i aria-hidden="true" /> Fast <small>{speed === "fast" ? "On" : "Off"}</small>
+                </button>
+              )}
             </div>
 
             {advanced && (
               <>
-                <div className="ctrl">
-                  <label>Speed</label>
-                  <div className="toggle">
-                    <button className={speed === "standard" ? "on" : ""} onClick={() => setSpeed("standard")}>Standard</button>
-                    <button
-                      className={speed === "fast" ? "on" : ""}
-                      onClick={() => setSpeed("fast")}
-                      disabled={!canFast}
-                      title={canFast ? "Быстрый режим" : "Быстрый режим: Codex или Claude Opus"}
-                    >Fast</button>
-                  </div>
-                </div>
-
                 <div className="ctrl">
                   <label title="Открывать видимое окно терминала на каждый прогон">
                     <input type="checkbox" checked={visibleConsole} onChange={(e) => setVisibleConsole(e.target.checked)} /> console

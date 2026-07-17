@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from app import agents, claude_runner, codex_runner, config, engines, evaluation, history, jobs, knowledge, memory, orchestrator, procio
+from app import agents, claude_runner, codex_runner, config, engines, evaluation, history, jobs, knowledge, main, memory, orchestrator, procio
 
 
 @pytest.fixture(autouse=True)
@@ -507,3 +507,91 @@ def test_claude_agent_tool_policy_reaches_cli(monkeypatch):
     assert args[args.index("--permission-mode") + 1] == "plan"
     assert args[args.index("--allowedTools") + 1] == "Read Grep"
     assert args[args.index("--disallowedTools") + 1] == "Write Edit Bash"
+
+
+def test_engine_specific_effort_profiles_do_not_cross_provider_boundary():
+    assert config.effort_levels("claude") == [
+        "low", "medium", "high", "extra_high", "max", "ultracode"
+    ]
+    assert config.effort_levels("codex") == [
+        "low", "medium", "high", "xhigh", "ultra"
+    ]
+    assert engines.resolve_load("claude", "extra_high") == "max"
+    assert engines.resolve_load("codex", "ultra") == "ultra"
+    assert config.bridge_effort("claude", "codex", "ultracode") == "ultra"
+    assert config.bridge_effort("codex", "claude", "xhigh") == "extra_high"
+    with pytest.raises(ValueError, match="unknown codex effort"):
+        engines.resolve_load("codex", "ultracode")
+    with pytest.raises(ValueError, match="unknown claude effort"):
+        engines.resolve_load("claude", "ultra")
+
+
+def test_capabilities_publish_effort_and_runtime_mode_per_engine():
+    caps = main.capabilities()
+    assert caps["effort_profiles"]["claude"]["levels"][-1] == "ultracode"
+    assert caps["effort_profiles"]["codex"]["levels"][-1] == "ultra"
+    assert caps["engine_modes"] == {
+        "claude": {"control": "thinking", "default": True},
+        "codex": {"control": "fast", "default": False},
+    }
+
+
+@pytest.mark.parametrize("thinking,disabled", [(True, "0"), (False, "1")])
+def test_claude_thinking_is_a_real_per_run_cli_control(monkeypatch, thinking, disabled):
+    captured = {}
+
+    def fake_popen(args, *rest):
+        captured["args"] = args
+        captured["env"] = rest[6]
+        with open(args[args.index("--settings") + 1], encoding="utf-8") as settings_file:
+            captured["settings"] = json.load(settings_file)
+        rest[1](json.dumps({"type": "result", "result": "ok", "is_error": False}))
+        return 0, []
+
+    monkeypatch.setattr(claude_runner, "popen_stream", fake_popen)
+    result = asyncio.run(
+        claude_runner.run_claude("test", effort="max", thinking=thinking)
+    )
+    args = captured["args"]
+    assert captured["settings"]["alwaysThinkingEnabled"] is thinking
+    assert captured["env"]["CLAUDE_CODE_DISABLE_THINKING"] == disabled
+    assert result["thinking"] is thinking
+    assert result["native_effort"] == "max"
+
+
+def test_codex_ultra_and_fast_reach_native_config(monkeypatch):
+    captured = {}
+
+    def fake_popen(args, *rest):
+        captured["args"] = args
+        rest[1](json.dumps({
+            "type": "item.completed",
+            "item": {"type": "agent_message", "text": "ok"},
+        }))
+        rest[1](json.dumps({"type": "turn.completed", "usage": {"output_tokens": 1}}))
+        return 0, []
+
+    monkeypatch.setattr(codex_runner, "popen_stream", fake_popen)
+    result = asyncio.run(
+        codex_runner.run_codex("test", effort="ultra", service_tier="fast")
+    )
+    assert "model_reasoning_effort=ultra" in captured["args"]
+    assert "service_tier=fast" in captured["args"]
+    assert result["native_effort"] == "ultra"
+    assert result["service_tier"] == "fast"
+
+
+def test_claude_max_adds_deep_turn_guidance_without_changing_extra_high(monkeypatch):
+    captured = []
+
+    async def fake_claude(prompt, **kwargs):
+        captured.append((prompt, kwargs))
+        return {"result": "ok", "full_text": "ok", "is_error": False}
+
+    monkeypatch.setattr(claude_runner, "run_claude", fake_claude)
+    asyncio.run(engines._run_once("claude", "task", load="extra_high"))
+    asyncio.run(engines._run_once("claude", "task", load="max", thinking=False))
+    assert captured[0][0] == "task"
+    assert captured[0][1]["effort"] == "max"
+    assert captured[1][0].startswith("ultrathink\n\n")
+    assert captured[1][1]["thinking"] is False

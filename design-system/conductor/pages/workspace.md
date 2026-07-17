@@ -39,6 +39,9 @@ shortcuts, telemetry and machine state.
 - Capacity warnings begin at 25% and become critical at 10%. A warning may offer an explicit engine switch;
   it must never silently reroute work or change the Claude-orchestrator/Codex-executor responsibility model.
 - Native selects declare a dark color scheme and explicit option foreground/background colors.
+- Effort is engine-specific and rendered as a bounded native select, never as a shared numeric slider:
+  Claude has six product profiles; Codex has five native reasoning levels. The adjacent single mode switch
+  is Thinking for Claude and Fast for Codex, with explicit On/Off text in addition to color.
 - Below 780px composer controls become a two-column grid; Workspace, Role and Effort span both columns so
   long agent labels cannot collide with adjacent controls.
 - Minimum 44px touch targets at mobile breakpoints and visible keyboard focus everywhere.

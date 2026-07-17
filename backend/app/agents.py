@@ -28,7 +28,7 @@ from . import atomicio, config
 # `extra` so nothing is silently dropped.
 _KNOWN = {
     "name", "description", "model", "permissionmode", "effort", "maxturns",
-    "engine", "sandbox", "tools", "disallowedtools",
+    "engine", "sandbox", "tools", "disallowedtools", "thinking",
 }
 
 # An agent id becomes a filename, so it must not be able to escape the agents
@@ -100,6 +100,19 @@ def _as_list(value: Any) -> list[str]:
     return [item.strip() for item in str(value).split(",") if item.strip()]
 
 
+def _as_optional_bool(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if value is None or str(value).strip() == "":
+        return None
+    normalized = str(value).strip().lower()
+    if normalized in {"true", "1", "yes", "on"}:
+        return True
+    if normalized in {"false", "0", "no", "off"}:
+        return False
+    return None
+
+
 def _read_dir(directory: Path, engine: str, *, editable: bool) -> list[dict]:
     if not directory.exists():
         return []
@@ -130,6 +143,7 @@ def _read_dir(directory: Path, engine: str, *, editable: bool) -> list[dict]:
                 "description": known.get("description", ""),
                 "model": known.get("model", ""),
                 "effort": known.get("effort", ""),
+                "thinking": _as_optional_bool(known.get("thinking")),
                 "permission_mode": known.get("permissionMode", known.get("permissionmode", "")),
                 "tools": _as_list(known.get("tools")),
                 "disallowed_tools": _as_list(
@@ -176,8 +190,8 @@ def _validate(agent_id: str, engine: str, model: str, effort: str) -> None:
         raise AgentError(f"'{agent_id}' is a reserved Windows device name")
     if engine not in ("claude", "codex"):
         raise AgentError(f"unknown engine: {engine}")
-    if effort and effort not in config.LOAD_LEVELS:
-        raise AgentError(f"unknown load level: {effort}")
+    if effort and effort not in config.effort_levels(engine):
+        raise AgentError(f"unknown {engine} effort level: {effort}")
     if engine == "claude" and model and model not in config.CLAUDE_MODELS:
         raise AgentError(f"unknown claude model: {model}")
 
@@ -191,6 +205,7 @@ def save_agent(
     engine: str = "claude",
     model: str = "",
     effort: str = "",
+    thinking: bool | None = None,
     permission_mode: str = "",
     sandbox: str = "",
     tools: list[str] | None = None,
@@ -235,6 +250,8 @@ def save_agent(
         fm_lines.append(f"model: {model}")
     if effort:
         fm_lines.append(f"effort: {effort}")
+    if engine == "claude" and thinking is not None:
+        fm_lines.append(f"thinking: {'true' if thinking else 'false'}")
     if permission_mode:
         fm_lines.append(f"permissionMode: {permission_mode}")
     if tools:

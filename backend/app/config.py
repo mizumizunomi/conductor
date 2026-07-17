@@ -193,36 +193,111 @@ def restrict_sandbox(agent_max: str | None, run_grant: str | None) -> str:
     grant = run_grant if run_grant in rank else CODEX_SANDBOX_DEFAULT
     return min((agent, grant), key=rank.__getitem__)
 
-# ---- Load / effort mapping ---------------------------------------------------
-# "Load dial" Low -> Ultracode == reasoning EFFORT depth (NOT model choice).
-# The two engines expose DIFFERENT effort scales; the UI shows one 4-step slider
-# and the backend translates to each engine's native value.
+# ---- Engine-specific effort profiles ----------------------------------------
+# Effort is intentionally NOT a shared scale. Conductor exposes the controls
+# Roman uses in each surface and translates only where the installed CLI has a
+# smaller native vocabulary.
 #
-#   Claude --effort:  low | medium | high | max        (4 levels, no xhigh)
-#   Codex  model_reasoning_effort: none | minimal | low | medium | high | xhigh
+# Claude Code 2.1.77 accepts low | medium | high | max. The two upper Conductor
+# profiles add product behaviour on top of that native ceiling:
+#   extra_high -> native max
+#   max        -> native max + one-turn `ultrathink` guidance (engines.py)
+#   ultracode  -> max guidance + parallel execution/verification (jobs.py)
+# Thinking remains a separate boolean and is never inferred from this scale.
 #
-# UI slider keys are the canonical form; per-engine maps below translate them.
-LOAD_LEVELS = ["low", "medium", "high", "ultracode"]
+# Codex accepts the five levels Roman asked to see directly. Ultra is a genuine
+# model_reasoning_effort value on supported current models; unsupported models
+# report that provider error rather than being silently downgraded.
+CLAUDE_LOAD_LEVELS = [
+    "low", "medium", "high", "extra_high", "max", "ultracode",
+]
+CODEX_LOAD_LEVELS = ["low", "medium", "high", "xhigh", "ultra"]
+LOAD_LEVELS_BY_ENGINE = {
+    "claude": CLAUDE_LOAD_LEVELS,
+    "codex": CODEX_LOAD_LEVELS,
+}
 LOAD_DEFAULT = "high"
+LOAD_DEFAULTS = {"claude": LOAD_DEFAULT, "codex": LOAD_DEFAULT}
+
+# Kept as the union for old callsites/history import. New validation must use
+# effort_levels(engine), otherwise a Claude-only profile could reach Codex.
+LOAD_LEVELS = list(dict.fromkeys(CLAUDE_LOAD_LEVELS + CODEX_LOAD_LEVELS))
 
 CLAUDE_EFFORT_MAP = {
     "low": "low",
     "medium": "medium",
     "high": "high",
-    "ultracode": "max",  # Claude CLI tops at "max"
+    "extra_high": "max",
+    "max": "max",
+    "ultracode": "max",
 }
 CODEX_EFFORT_MAP = {
     "low": "low",
     "medium": "medium",
     "high": "high",
-    "ultracode": "xhigh",  # Codex CLI tops at "xhigh" ("Ультра" in the UI is marketing)
+    "xhigh": "xhigh",
+    "ultra": "ultra",
 }
 
+
+def effort_levels(engine: str) -> list[str]:
+    """Return the only effort keys valid for one engine."""
+    return LOAD_LEVELS_BY_ENGINE.get(engine, [])
+
+
+def validate_effort(engine: str, effort: str | None) -> str:
+    """Normalize an omitted effort or reject an engine-incompatible value."""
+    value = effort or LOAD_DEFAULTS.get(engine, LOAD_DEFAULT)
+    if value not in effort_levels(engine):
+        raise ValueError(f"unknown {engine} effort level: {value}")
+    return value
+
+
+def is_ultra_profile(engine: str, effort: str | None) -> bool:
+    """Whether this profile opts into Conductor's deepest orchestration path."""
+    return (engine == "claude" and effort == "ultracode") or (
+        engine == "codex" and effort == "ultra"
+    )
+
+
+_EFFORT_BRIDGE = {
+    ("claude", "codex"): {
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "extra_high": "xhigh",
+        "max": "xhigh",
+        "ultracode": "ultra",
+    },
+    ("codex", "claude"): {
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "extra_high",
+        "ultra": "ultracode",
+    },
+}
+
+
+def bridge_effort(source_engine: str, target_engine: str, effort: str | None) -> str:
+    """Carry an orchestrator profile across engines without leaking its key."""
+    source = validate_effort(source_engine, effort)
+    if source_engine == target_engine:
+        return source
+    try:
+        return _EFFORT_BRIDGE[(source_engine, target_engine)][source]
+    except KeyError as exc:
+        raise ValueError(
+            f"cannot bridge effort {source!r} from {source_engine} to {target_engine}"
+        ) from exc
+
 # ---- Speed (separate axis from effort) ---------------------------------------
-# Codex has a native fast tier (service_tier); Claude fast mode is Opus-only + beta.
+# Fast is a Codex-only axis (service_tier). Claude exposes Thinking instead.
 SPEED_LEVELS = ["standard", "fast"]
 SPEED_DEFAULT = "standard"
 CODEX_SERVICE_TIER = {"standard": "default", "fast": "fast"}
+
+CLAUDE_THINKING_DEFAULT = True
 
 # ---- Visible-console mode (Roman: "не в тени") -------------------------------
 # Every agent run should open a VISIBLE terminal, not a hidden subprocess pipe.

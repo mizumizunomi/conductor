@@ -16,10 +16,14 @@ name: Code Reviewer
 description: Independent read-only pass over a bounded diff
 engine: claude          # claude | codex
 model: sonnet           # claude: sonnet | opus
-effort: high            # low | medium | high | ultracode
+effort: high            # Claude: low|medium|high|extra_high|max|ultracode
+thinking: true          # Claude only; independent from effort
 ---
 
 The system prompt goes here.
 ```
+
+Codex agents use `low|medium|high|xhigh|ultra` for `effort`; Fast is a per-run
+mode rather than a saved agent property.
 
 `id` is the filename and cannot be renamed from the form — a rename would orphan the old file.

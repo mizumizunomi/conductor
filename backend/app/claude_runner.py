@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import tempfile
 import threading
 from typing import Optional
 
@@ -27,6 +29,7 @@ async def run_claude(
     on_event: Optional[EventSink] = None,
     model: str = config.CLAUDE_DEFAULT_MODEL,   # "sonnet" | "opus" (or a full id)
     effort: Optional[str] = None,                # "low" | "medium" | "high" | "max"
+    thinking: bool = config.CLAUDE_THINKING_DEFAULT,
     permission_mode: str = "acceptEdits",
     skip_permissions: bool = False,
     allowed_tools: Optional[list[str]] = None,
@@ -60,6 +63,17 @@ async def run_claude(
     ]
     if effort:
         args += ["--effort", effort]
+    # Thinking is independent from effort. A one-run settings layer makes the
+    # toggle override Roman's persisted Claude preference, while the documented
+    # environment switch force-disables generation when Off is selected.
+    # Use a temporary file instead of inline JSON. Visible-console runs pass
+    # through cmd.exe, whose quote stripping can corrupt JSON object keys.
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".json", prefix="conductor-claude-", delete=False, encoding="utf-8"
+    ) as settings_file:
+        json.dump({"alwaysThinkingEnabled": thinking}, settings_file)
+        settings_path = settings_file.name
+    args += ["--settings", settings_path]
     if skip_permissions:
         args.append("--dangerously-skip-permissions")
     else:
@@ -98,16 +112,23 @@ async def run_claude(
         if event.get("type") == "result":
             final_result.update(event)
 
-    rc, _ = await asyncio.to_thread(
-        popen_stream,
-        args,
-        work_dir,
-        on_line,
-        timeout_sec,
-        prompt,
-        visible_console,
-        cancel_event,
-    )
+    try:
+        rc, _ = await asyncio.to_thread(
+            popen_stream,
+            args,
+            work_dir,
+            on_line,
+            timeout_sec,
+            prompt,
+            visible_console,
+            cancel_event,
+            {"CLAUDE_CODE_DISABLE_THINKING": "0" if thinking else "1"},
+        )
+    finally:
+        try:
+            os.unlink(settings_path)
+        except OSError:
+            pass
 
     if not final_result:
         # No `result` event arrived, so fall back to the exit code. `rc` is None
@@ -127,6 +148,8 @@ async def run_claude(
     # final reply, and multi-turn runs carry findings in earlier text blocks.
     final_result["full_text"] = "\n".join(assistant_text).strip()
     final_result["engine"] = "claude"
+    final_result["thinking"] = thinking
+    final_result["native_effort"] = effort
     return final_result
 
 

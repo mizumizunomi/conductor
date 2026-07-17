@@ -8,7 +8,7 @@ shape differs from Claude's (verified live, PLAN.md §6):
     {"type":"item.completed","item":{"type":"agent_message","text":"..."}}
     {"type":"turn.completed","usage":{"input_tokens":N,"output_tokens":N,...}}
 
-Effort ("load dial") maps to ``-c model_reasoning_effort=<low|medium|high|xhigh>``
+Effort maps to ``-c model_reasoning_effort=<low|medium|high|xhigh|ultra>``
 and speed to ``-c service_tier=<default|fast>``. Sandbox defaults to read-only;
 callers that need file writes pass ``sandbox="workspace-write"``.
 """
@@ -29,7 +29,7 @@ async def run_codex(
     on_log: Optional[LogSink] = None,
     on_event: Optional[EventSink] = None,
     model: str = config.CODEX_DEFAULT_MODEL,
-    effort: Optional[str] = None,        # low | medium | high | xhigh
+    effort: Optional[str] = None,        # low | medium | high | xhigh | ultra
     service_tier: Optional[str] = None,  # default | fast
     cwd: Optional[str] = None,
     add_dirs: Optional[list[str]] = None,
@@ -132,6 +132,8 @@ async def run_codex(
         "is_error": saw_error or failed_rc,
         "returncode": rc,
         "engine": "codex",
+        "native_effort": effort,
+        "service_tier": service_tier,
     }
 
 

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { effortOptions, normalizeEffort } from "./effortState.js";
 
 // Derive a filename-safe id from the display name so Roman doesn't have to think
 // about it. Mirrors the backend's rule (lowercase kebab); the backend validates
@@ -19,6 +20,7 @@ const EMPTY = {
   engine: "claude",
   model: "sonnet",
   effort: "high",
+  thinking: true,
   sandbox: "", // codex only: "" (read-only) | workspace-write | danger-full-access
   permission_mode: "plan",
   tools: [],
@@ -36,6 +38,7 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
   useEffect(() => {
     const next = agent ? { ...EMPTY, ...agent } : { ...EMPTY };
     if (next.engine === "claude" && !next.permission_mode) next.permission_mode = "plan";
+    if (next.engine === "claude" && next.thinking == null) next.thinking = true;
     setForm(next);
     setError(null);
   }, [agent]);
@@ -47,6 +50,15 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
       ...f,
       name: v,
       id: isEdit ? f.id : slugify(v),
+    }));
+  };
+
+  const onEngineChange = (next) => {
+    setForm((current) => ({
+      ...current,
+      engine: next,
+      model: next === "claude" ? "sonnet" : caps?.codex_model ?? "gpt-5.6-sol",
+      effort: normalizeEffort(caps, next, current.effort),
     }));
   };
 
@@ -106,7 +118,7 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
           <div className="field-row">
             <label className="field">
               <span>Движок</span>
-              <select value={form.engine} onChange={(e) => set("engine", e.target.value)}>
+              <select value={form.engine} onChange={(e) => onEngineChange(e.target.value)}>
                 {(caps?.engines ?? ["claude", "codex"]).map((e) => (
                   <option key={e} value={e}>
                     {e}
@@ -133,9 +145,9 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
             <label className="field">
               <span>Нагрузка</span>
               <select value={form.effort} onChange={(e) => set("effort", e.target.value)}>
-                {(caps?.load_levels ?? ["low", "medium", "high", "ultracode"]).map((l) => (
-                  <option key={l} value={l}>
-                    {l}
+                {effortOptions(caps, form.engine).map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
                   </option>
                 ))}
               </select>
@@ -157,6 +169,14 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
 
           {form.engine === "claude" && (
             <>
+              <label className="field checkbox-field">
+                <input
+                  type="checkbox"
+                  checked={form.thinking ?? true}
+                  onChange={(e) => set("thinking", e.target.checked)}
+                />
+                <span>Thinking по умолчанию для этого агента</span>
+              </label>
               <label className="field">
                 <span>Permission mode</span>
                 <select value={form.permission_mode || "plan"} onChange={(e) => set("permission_mode", e.target.value)}>

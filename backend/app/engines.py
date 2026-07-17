@@ -1,10 +1,8 @@
 """Engine dispatch — the single place the UI's controls become CLI parameters.
 
-The chat/orchestrator layer speaks in UI terms: which engine, which model, a load
-level (low..ultracode), a speed (standard/fast). This module translates that into
-the right runner call with each engine's native effort/speed values. Keeping the
-translation here (not scattered across callsites) is what lets the two engines'
-different scales stay reconciled behind one slider.
+The chat/orchestrator layer speaks in UI terms: engine, model, that engine's own
+effort profile, and its separate mode (Claude Thinking or Codex Fast). This
+module is the only place those controls become native CLI parameters.
 """
 from __future__ import annotations
 
@@ -18,8 +16,8 @@ ENGINES = ("claude", "codex")
 
 
 def resolve_load(engine: str, load: str) -> str:
-    """Map a UI load level (low..ultracode) to the engine's native effort value."""
-    load = load if load in config.LOAD_LEVELS else config.LOAD_DEFAULT
+    """Map one engine's validated UI profile to its native effort value."""
+    load = config.validate_effort(engine, load)
     if engine == "codex":
         return config.CODEX_EFFORT_MAP[load]
     return config.CLAUDE_EFFORT_MAP[load]
@@ -28,8 +26,8 @@ def resolve_load(engine: str, load: str) -> str:
 def resolve_speed(engine: str, speed: str) -> Optional[str]:
     """Map a UI speed (standard/fast) to the engine's native value, if any.
 
-    Codex has a native fast tier. Claude fast mode is Opus-only + beta and is
-    not wired through the CLI here yet, so it returns None for Claude.
+    Codex has a native fast tier. Claude uses a separate Thinking control, so
+    speed never reaches its runner.
     """
     speed = speed if speed in config.SPEED_LEVELS else config.SPEED_DEFAULT
     if engine == "codex":
@@ -67,6 +65,7 @@ async def run(
     model: Optional[str] = None,
     load: str = config.LOAD_DEFAULT,
     speed: str = config.SPEED_DEFAULT,
+    thinking: bool = config.CLAUDE_THINKING_DEFAULT,
     timeout_sec: int = 1200,
     visible_console: bool = False,
     **extra,
@@ -84,7 +83,7 @@ async def run(
         try:
             result = await _run_once(
                 engine, prompt, on_log=on_log, on_event=on_event, model=model, load=load,
-                speed=speed, timeout_sec=timeout_sec,
+                speed=speed, thinking=thinking, timeout_sec=timeout_sec,
                 visible_console=visible_console, **extra,
             )
         except ProcessCancelled as exc:
@@ -138,11 +137,13 @@ async def _run_once(
     model: Optional[str] = None,
     load: str = config.LOAD_DEFAULT,
     speed: str = config.SPEED_DEFAULT,
+    thinking: bool = config.CLAUDE_THINKING_DEFAULT,
     timeout_sec: int = 1200,
     visible_console: bool = False,
     **extra,
 ) -> dict:
     """One dispatch to the named engine's runner (no retry — that's run's job)."""
+    load = config.validate_effort(engine, load)
     effort = resolve_load(engine, load)
 
     if engine == "codex":
@@ -168,12 +169,18 @@ async def _run_once(
 
     # `cwd` is shared by both engines (the UI's workspace tab). Codex takes it as
     # a named arg already; for Claude it flows through **extra the same way.
+    # Claude Code's installed CLI tops out at native `max`. Conductor's Max and
+    # Ultracode profiles stay meaningfully distinct by using Claude's documented
+    # one-turn deep-reasoning keyword; Ultracode adds multi-pass verification in
+    # jobs.py on top of this.
+    claude_prompt = f"ultrathink\n\n{prompt}" if load in {"max", "ultracode"} else prompt
     return await claude_runner.run_claude(
-        prompt,
+        claude_prompt,
         on_log=on_log,
         on_event=on_event,
         model=model or config.CLAUDE_DEFAULT_MODEL,
         effort=effort,
+        thinking=thinking,
         max_budget_usd=config.DEFAULT_MAX_BUDGET_USD,
         timeout_sec=timeout_sec,
         visible_console=visible_console,

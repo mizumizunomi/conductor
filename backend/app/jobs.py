@@ -718,6 +718,9 @@ async def _run_one_step(
 
     prompt = orchestrator.build_step_prompt(task, step, prior)
     system_prompt = _system_prompt_for(definition)
+    step_load = definition.get("effort") or config.bridge_effort(
+        p.get("engine") or "claude", step_engine, load
+    )
 
     extra: dict = {}
     if step_engine == "codex":
@@ -745,6 +748,11 @@ async def _run_one_step(
         )
         extra["allowed_tools"] = definition.get("tools") or None
         extra["disallowed_tools"] = definition.get("disallowed_tools") or None
+        extra["thinking"] = (
+            definition["thinking"]
+            if definition.get("thinking") is not None
+            else p.get("thinking", config.CLAUDE_THINKING_DEFAULT)
+        )
         if system_prompt:
             extra["append_system_prompt"] = system_prompt
 
@@ -767,7 +775,8 @@ async def _run_one_step(
             on_log=job.log,
             on_event=_event_sink(job, step_engine, agent=definition["id"], phase=step["id"]),
             model=definition.get("model") or None,
-            load=definition.get("effort") or load,
+            load=step_load,
+            speed=p.get("speed", config.SPEED_DEFAULT),
             visible_console=step_visible,
             cancel_event=job.cancel_event,
             **extra,
@@ -873,6 +882,8 @@ async def _verify_results(
     engine: str,
     model: Optional[str],
     load: str,
+    speed: str,
+    thinking: bool,
     steps: list[dict],
     results: list[dict],
 ) -> list[dict]:
@@ -896,6 +907,8 @@ async def _verify_results(
                 on_event=_event_sink(job, engine, agent="verifier", phase="verification"),
                 model=model,
                 load=load,
+                speed=speed,
+                thinking=thinking,
                 timeout_sec=180,
                 cancel_event=job.cancel_event,
                 **({"permission_mode": "plan"} if engine == "claude" else {}),
@@ -952,7 +965,15 @@ async def _run_orchestrate(job: Job) -> dict:
         )
     engine = p.get("engine") or "claude"
     model = p.get("model")
-    load = p.get("load") or config.LOAD_DEFAULT
+    load = config.validate_effort(engine, p.get("load"))
+    speed = p.get("speed") or config.SPEED_DEFAULT
+    if engine != "codex":
+        speed = config.SPEED_DEFAULT
+    thinking = (
+        p.get("thinking")
+        if p.get("thinking") is not None
+        else config.CLAUDE_THINKING_DEFAULT
+    )
 
     roster = agents.list_agents()
 
@@ -964,6 +985,8 @@ async def _run_orchestrate(job: Job) -> dict:
         engine=engine,
         model=model,
         load=load,
+        speed=speed,
+        thinking=thinking,
         on_log=job.log,
         on_event=_event_sink(job, engine, agent="orchestrator", phase="planning"),
         cancel_event=job.cancel_event,
@@ -1007,7 +1030,7 @@ async def _run_orchestrate(job: Job) -> dict:
     # load level keeps the original one-at-a-time order. Same DAG, same code
     # path either way — `ultracode` just controls how many steps run inside one
     # "wave" (see _run_step_wave below).
-    ultracode = load == "ultracode"
+    ultracode = config.is_ultra_profile(engine, load)
     by_id = {a["id"]: a for a in roster}
     results_by_id = await _run_plan_dag(
         job, task, steps, by_id, p, load, parallel=ultracode
@@ -1015,7 +1038,7 @@ async def _run_orchestrate(job: Job) -> dict:
     results = [results_by_id[s["id"]] for s in steps]
 
     if ultracode:
-        results = await _verify_results(job, engine, model, load, steps, results)
+        results = await _verify_results(job, engine, model, load, speed, thinking, steps, results)
 
     # ---- 3. synthesize ----
     # One successful step needs no synthesis pass; its output IS the answer.
@@ -1036,6 +1059,8 @@ async def _run_orchestrate(job: Job) -> dict:
             on_event=_event_sink(job, engine, agent="orchestrator", phase="synthesis"),
             model=model,
             load=load,
+            speed=speed,
+            thinking=thinking,
             cancel_event=job.cancel_event,
             **({"permission_mode": "plan"} if engine == "claude" else {}),
         )
@@ -1080,14 +1105,21 @@ async def _run_chat(job: Job) -> dict:
             p["model"] = definition.get("model") or None
         if p.get("load") is None:
             p["load"] = definition.get("effort") or None
+        if p.get("thinking") is None and definition.get("thinking") is not None:
+            p["thinking"] = definition["thinking"]
         job.log(f"agent: {definition['name']} ({definition['id']})")
 
     engine = p.get("engine") or "claude"
     p["engine"] = engine
-    if not p.get("load"):
-        p["load"] = config.LOAD_DEFAULT
+    p["load"] = config.validate_effort(engine, p.get("load"))
     if not p.get("speed"):
         p["speed"] = config.SPEED_DEFAULT
+    if engine == "claude":
+        # Claude has Thinking, not Fast. Normalize legacy queued jobs safely;
+        # new API requests reject this mismatch before enqueueing.
+        p["speed"] = config.SPEED_DEFAULT
+        if p.get("thinking") is None:
+            p["thinking"] = config.CLAUDE_THINKING_DEFAULT
     prompt = p.get("prompt", "")
     # Thread context (Phase 14): prepend the earlier turns of this conversation
     # so the agent continues the dialogue instead of answering cold. Applies to
@@ -1157,6 +1189,7 @@ async def _run_chat(job: Job) -> dict:
             model=p.get("model"),
             load=p.get("load", config.LOAD_DEFAULT),
             speed=p.get("speed", config.SPEED_DEFAULT),
+            thinking=p.get("thinking", config.CLAUDE_THINKING_DEFAULT),
             visible_console=p.get("visible_console", False),
             cancel_event=job.cancel_event,
             **extra,
