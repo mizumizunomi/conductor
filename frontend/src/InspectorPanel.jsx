@@ -94,11 +94,26 @@ function ProviderUsage({ snapshot, error, refreshing, onRefresh }) {
             )}
 
             {provider.id === "codex" && provider.account_usage?.lifetime_tokens != null && (
-              <div className="provider-stats">
-                <span><b>{formatMetric("tokens", provider.account_usage.lifetime_tokens)}</b> lifetime tokens</span>
-                <span><b>{provider.account_usage.current_streak_days ?? "—"}</b> day streak</span>
-                <span><b>{provider.reset_credits ?? 0}</b> reset credits</span>
-              </div>
+              <>
+                {provider.account_usage.daily?.length > 0 && (
+                  <div className="usage-history" aria-label="Recent Codex account token activity">
+                    <div className="usage-history-head"><span>Recent token activity</span><b>{formatMetric("tokens", provider.account_usage.daily.reduce((sum, day) => sum + (day.tokens || 0), 0))}</b></div>
+                    <div className="usage-bars">
+                      {provider.account_usage.daily.map((day) => {
+                        const maximum = Math.max(...provider.account_usage.daily.map((item) => item.tokens || 0), 1);
+                        const height = Math.max(5, Math.round(((day.tokens || 0) / maximum) * 100));
+                        return <i key={day.startDate} style={{ height: `${height}%` }} title={`${day.startDate}: ${formatMetric("tokens", day.tokens)} tokens`} />;
+                      })}
+                    </div>
+                    <div className="usage-history-axis"><span>{provider.account_usage.daily[0].startDate}</span><span>{provider.account_usage.daily.at(-1).startDate}</span></div>
+                  </div>
+                )}
+                <div className="provider-stats">
+                  <span><b>{formatMetric("tokens", provider.account_usage.lifetime_tokens)}</b> lifetime tokens</span>
+                  <span><b>{provider.account_usage.current_streak_days ?? "—"}</b> day streak</span>
+                  <span><b>{provider.reset_credits ?? 0}</b> reset credits</span>
+                </div>
+              </>
             )}
             {provider.id === "claude" && provider.extra_usage && (
               <div className="provider-stats">

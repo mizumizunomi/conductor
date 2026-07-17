@@ -36,6 +36,8 @@ shortcuts, telemetry and machine state.
 - Every live state includes text or icon in addition to color.
 - Provider capacity is always expressed as `% left`, with source, window state and reset time available in
   the Usage Inspector. Never infer or animate a fake number when provider data is unavailable.
+- Capacity warnings begin at 25% and become critical at 10%. A warning may offer an explicit engine switch;
+  it must never silently reroute work or change the Claude-orchestrator/Codex-executor responsibility model.
 - Native selects declare a dark color scheme and explicit option foreground/background colors.
 - Below 780px composer controls become a two-column grid; Workspace, Role and Effort span both columns so
   long agent labels cannot collide with adjacent controls.

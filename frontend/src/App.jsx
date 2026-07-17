@@ -6,6 +6,7 @@ import InspectorPanel from "./InspectorPanel.jsx";
 import Markdown from "./Markdown.jsx";
 import WorkspaceConsole from "./WorkspaceConsole.jsx";
 import { isRunning, resolveRunRouting, runsToMessages, sumCounts } from "./runState.js";
+import { capacityState } from "./usageState.js";
 
 // UI labels for the load dial. The backend owns the real level list
 // (/api/capabilities) and the per-engine effort translation; this map only
@@ -747,6 +748,7 @@ export default function App() {
   const runProgress = run?.steps?.length
     ? Math.round((completedRunSteps / run.steps.length) * 100)
     : isRunning(run) ? 8 : run?.status === "done" ? 100 : 0;
+  const activeCapacity = capacityState(providerUsage, engine);
 
   const applyQuickStart = (value) => {
     setPrompt(value);
@@ -1046,7 +1048,13 @@ export default function App() {
         <div className={`composer ${busy ? "is-busy" : ""}`}>
           <div className="composer-label">
             <span>Task</span>
-            <small>{agentId === "__codex_direct__" ? "Codex execution" : "Claude orchestration"} · {sandbox}</small>
+            <div className="composer-context">
+              <small>{agentId === "__codex_direct__" ? "Codex execution" : "Claude orchestration"} · {sandbox}</small>
+              <button className={`composer-capacity ${activeCapacity.tone}`} onClick={openUsage}>
+                <i className={engine} />
+                {activeCapacity.remaining == null ? `${engine} usage —` : `${engine} ${Math.round(activeCapacity.remaining)}% left`}
+              </button>
+            </div>
           </div>
           {attachments.length > 0 && (
             <div className="attachments">
@@ -1075,6 +1083,16 @@ export default function App() {
             placeholder="Describe the outcome you want…"
             disabled={!!bootError}
           />
+
+          {activeCapacity.shouldWarn && (
+            <div className={`capacity-preflight ${activeCapacity.tone}`} role="status">
+              <span>
+                <strong>{engine === "claude" ? "Claude orchestration capacity is low" : "Codex execution capacity is low"}</strong>
+                <small>{Math.round(activeCapacity.remaining)}% remains in the tightest active window. Conductor will not switch engines silently.</small>
+              </span>
+              <button onClick={() => onAgentChange(engine === "claude" ? "__codex_direct__" : "")}>Use {engine === "claude" ? "Codex direct" : "Claude auto"}</button>
+            </div>
+          )}
 
           {/* Workspace (folder tab) + agent + three dials + speed. */}
           <div className="controls">

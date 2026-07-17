@@ -122,6 +122,8 @@ composer grows with the prompt and both side-panel preferences persist in local 
 Role and Workspace selectors own a full row and native option menus use an explicit dark color scheme.
 The Learn tab reviews automatic agent-memory proposals; `Accept to memory` is the only promotion path.
 The Usage tab shows each active/inactive provider window, remaining percentage, reset time, source and
-last refresh; compact header meters open the same detail view.
+last refresh; compact header meters open the same detail view. The composer also shows capacity for the
+currently selected engine. At 25% or less it presents an explicit fallback action, but never changes
+Claude/Codex roles by itself. Codex account activity is shown as a recent token mini-chart.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for data flow and recovery details, and [PLAN.md](PLAN.md) for project history.
