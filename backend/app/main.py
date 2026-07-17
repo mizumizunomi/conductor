@@ -320,7 +320,7 @@ def clear_memory(agent_id: str):
 # ---- reviewable agent learning ----------------------------------------------
 @app.get("/api/knowledge")
 def list_knowledge(status: str = "pending", agent_id: str | None = None, limit: int = 100):
-    if status not in {"pending", "accepted", "rejected"}:
+    if status not in {"pending", "accepted", "rejected", "invalidated"}:
         raise HTTPException(400, "invalid knowledge status")
     return {
         "candidates": history.list_knowledge_candidates(
@@ -457,7 +457,7 @@ def export_backup():
             row["memory"] = ""
         agent_rows.append(row)
     payload = {
-        "schema_version": 4,
+        "schema_version": 5,
         "generated_at": time.time(),
         "conversations": [
             {
@@ -472,7 +472,7 @@ def export_backup():
         "agents": agent_rows,
         "knowledge": {
             status: history.list_knowledge_candidates(status=status, limit=10_000)
-            for status in ("pending", "accepted", "rejected")
+            for status in ("pending", "accepted", "rejected", "invalidated")
         },
         "run_evaluations": history.list_run_evaluations(limit=10_000),
     }
@@ -629,9 +629,32 @@ def get_run_evaluation(run_id: str):
 @app.post("/api/runs/{run_id}/evaluation")
 def save_run_evaluation(run_id: str, body: RunEvaluationRequest):
     try:
-        return history.save_run_evaluation(run_id, body.verdict, body.note)
+        previous = history.get_run_evaluation(run_id)
+        saved = history.save_run_evaluation(run_id, body.verdict, body.note)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    corrections = 0
+    correction_error = None
+    previous_verdict = previous.get("verdict") if previous else None
+    should_record_correction = (
+        body.verdict == "needs_work" and previous_verdict != "needs_work"
+    ) or (
+        body.verdict == "useful" and previous_verdict == "needs_work"
+    )
+    if should_record_correction:
+        try:
+            corrections = knowledge.record_feedback_transition(run_id, body.verdict)
+        except (OSError, ValueError) as exc:
+            correction_error = str(exc)[:200]
+            _log.warning("could not append learning correction for run %s: %s", run_id, exc)
+    candidates = history.knowledge_candidates_for_run(run_id)
+    saved["learning_feedback"] = {
+        "pending": sum(item["status"] == "pending" for item in candidates),
+        "invalidated": sum(item["status"] == "invalidated" for item in candidates),
+        "accepted_corrections": corrections,
+        "correction_error": correction_error,
+    }
+    return saved
 
 
 @app.get("/api/runs/{run_id}/stream")

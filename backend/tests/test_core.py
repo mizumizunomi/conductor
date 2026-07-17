@@ -245,6 +245,79 @@ def test_terminal_run_evaluation_is_durable_and_editable():
     assert history.get_run_evaluation(job.id)["note"] == "missing test"
 
 
+def test_needs_work_feedback_quarantines_pending_learning_and_is_reversible():
+    job = jobs.Job("chat", {"agent": "executor", "prompt": "ship it"})
+    job.status = "done"
+    job.persist()
+    candidate = history.create_knowledge_candidate(
+        {
+            "run_id": job.id,
+            "agent_id": "executor",
+            "kind": "experience",
+            "title": "Ship it",
+            "content": "Objective: ship it\nOutcome: completed with a regression",
+            "evidence": [f"run #{job.id}"],
+            "confidence": 0.72,
+        }
+    )
+
+    history.save_run_evaluation(job.id, "needs_work", "regression found")
+    quarantined = history.get_knowledge_candidate(candidate["id"])
+    assert quarantined["status"] == "invalidated"
+    assert quarantined["human_verdict"] == "needs_work"
+    assert quarantined["human_note"] == "regression found"
+    assert history.list_knowledge_candidates(status="pending") == []
+
+    history.save_run_evaluation(job.id, "useful", "fixed and rechecked")
+    restored = history.get_knowledge_candidate(candidate["id"])
+    assert restored["status"] == "pending"
+    assert restored["human_verdict"] == "useful"
+    assert restored["reviewed_at"] is None
+
+
+def test_candidate_created_after_negative_review_starts_invalidated():
+    job = jobs.Job("chat", {"agent": "executor"})
+    job.status = "done"
+    job.persist()
+    history.save_run_evaluation(job.id, "needs_work", "not reliable")
+
+    candidate = history.create_knowledge_candidate(
+        {
+            "run_id": job.id,
+            "agent_id": "executor",
+            "kind": "experience",
+            "title": "Late candidate",
+            "content": "Objective: test\nOutcome: output",
+            "evidence": [f"run #{job.id}"],
+            "confidence": 0.55,
+        }
+    )
+    assert candidate["status"] == "invalidated"
+    assert candidate["human_verdict"] == "needs_work"
+
+
+def test_accepted_learning_gets_append_only_human_correction(monkeypatch):
+    candidate = history.create_knowledge_candidate(
+        {
+            "run_id": "108",
+            "agent_id": "executor",
+            "kind": "experience",
+            "title": "Previously accepted",
+            "content": "Objective: test\nOutcome: looked correct",
+            "evidence": ["run #108"],
+            "confidence": 0.72,
+        }
+    )
+    history.review_knowledge_candidate(candidate["id"], "accepted")
+    notes = []
+    monkeypatch.setattr(memory, "append", lambda agent_id, note: notes.append((agent_id, note)))
+
+    assert knowledge.record_feedback_transition("108", "needs_work") == 1
+    assert notes[0][0] == "executor"
+    assert "Do not generalize" in notes[0][1]
+    assert "run #108" in notes[0][1]
+
+
 def test_active_run_cannot_be_evaluated():
     job = jobs.Job("chat", {"agent": "executor"})
     job.status = "running"

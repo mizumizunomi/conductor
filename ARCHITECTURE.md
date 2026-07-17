@@ -121,12 +121,18 @@ bounded objective, outcome, run id, changed-file evidence and confidence; obviou
 skipped. Candidates stay in SQLite with `pending`, `accepted`, or `rejected` status. Accepting appends a
 dated note through the existing bounded memory module. There is no direct generated-output-to-prompt path.
 
+Human evaluation is a second hard gate. `needs_work` atomically changes pending proposals for that run to
+`invalidated`; a corrected `useful` verdict restores only those invalidated rows to pending. Explicit human
+rejections remain rejected. Accepted memory is append-only and therefore never erased silently: a later
+verdict transition appends a correction or revalidation note with the source run id.
+
 ## Evaluation loop
 
 Terminal runs accept an editable `useful` or `needs_work` human verdict with an optional bounded note.
 `evaluation.py` attributes direct runs to their selected agent and orchestration runs to contributing
 specialists, then derives operational completion, human usefulness, duration, token, and learning counts.
-These are descriptive scorecards, not a hidden reward function. `routing_ready` only indicates at least
+These are descriptive scorecards, not a hidden reward function. Invalidated learning is counted separately
+from explicit rejection. `routing_ready` only indicates at least
 five human-reviewed runs; current planner prompts and routing remain unchanged.
 
 ## Recovery

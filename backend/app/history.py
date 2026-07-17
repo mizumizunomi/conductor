@@ -71,6 +71,8 @@ CREATE TABLE IF NOT EXISTS knowledge_candidates (
     content TEXT NOT NULL,
     evidence TEXT NOT NULL,
     confidence REAL NOT NULL,
+    human_verdict TEXT,
+    human_note TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending',
     created_at REAL NOT NULL,
     reviewed_at REAL,
@@ -114,6 +116,34 @@ def init_db() -> None:
             conn.execute("ALTER TABLE jobs ADD COLUMN activity TEXT")
         if "plan" not in cols:
             conn.execute("ALTER TABLE jobs ADD COLUMN plan TEXT")
+        knowledge_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(knowledge_candidates)")
+        }
+        if "human_verdict" not in knowledge_cols:
+            conn.execute("ALTER TABLE knowledge_candidates ADD COLUMN human_verdict TEXT")
+        if "human_note" not in knowledge_cols:
+            conn.execute(
+                "ALTER TABLE knowledge_candidates ADD COLUMN human_note TEXT NOT NULL DEFAULT ''"
+            )
+        # Backfill candidates that predate the feedback columns. Accepted and
+        # rejected rows keep their explicit review state; only pending evidence
+        # from a negatively reviewed run is quarantined.
+        conn.execute(
+            """
+            UPDATE knowledge_candidates
+            SET human_verdict=(SELECT verdict FROM run_evaluations WHERE run_id=knowledge_candidates.run_id),
+                human_note=COALESCE((SELECT note FROM run_evaluations WHERE run_id=knowledge_candidates.run_id), '')
+            WHERE EXISTS (SELECT 1 FROM run_evaluations WHERE run_id=knowledge_candidates.run_id)
+            """
+        )
+        conn.execute(
+            """
+            UPDATE knowledge_candidates
+            SET status='invalidated', reviewed_at=COALESCE(reviewed_at, ?)
+            WHERE status='pending' AND human_verdict='needs_work'
+            """,
+            (time.time(),),
+        )
         # Safe for both paths: new DB (column from CREATE TABLE) and migrated DB.
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_conversation "
@@ -220,6 +250,8 @@ def _knowledge_row(row: sqlite3.Row | None) -> Optional[dict]:
         "content": row["content"],
         "evidence": json.loads(row["evidence"] or "[]"),
         "confidence": row["confidence"],
+        "human_verdict": row["human_verdict"],
+        "human_note": row["human_note"],
         "status": row["status"],
         "created_at": row["created_at"],
         "reviewed_at": row["reviewed_at"],
@@ -229,11 +261,19 @@ def _knowledge_row(row: sqlite3.Row | None) -> Optional[dict]:
 def create_knowledge_candidate(candidate: dict) -> dict:
     """Insert one learning proposal per run/agent and return the durable row."""
     with _connect() as conn:
+        evaluation = conn.execute(
+            "SELECT verdict, note FROM run_evaluations WHERE run_id=?",
+            (candidate["run_id"],),
+        ).fetchone()
+        verdict = evaluation["verdict"] if evaluation else None
+        note = evaluation["note"] if evaluation else ""
+        status = "invalidated" if verdict == "needs_work" else "pending"
         conn.execute(
             """
             INSERT OR IGNORE INTO knowledge_candidates
-                (run_id, agent_id, kind, title, content, evidence, confidence, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+                (run_id, agent_id, kind, title, content, evidence, confidence,
+                 human_verdict, human_note, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 candidate["run_id"],
@@ -243,6 +283,9 @@ def create_knowledge_candidate(candidate: dict) -> dict:
                 candidate["content"],
                 json.dumps(candidate.get("evidence") or []),
                 float(candidate.get("confidence") or 0),
+                verdict,
+                str(note or "")[:2_000],
+                status,
                 time.time(),
             ),
         )
@@ -279,6 +322,15 @@ def list_knowledge_candidates(
     return [_knowledge_row(row) or {} for row in rows]
 
 
+def knowledge_candidates_for_run(run_id: str) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM knowledge_candidates WHERE run_id=? ORDER BY created_at",
+            (str(run_id),),
+        ).fetchall()
+    return [_knowledge_row(row) or {} for row in rows]
+
+
 def review_knowledge_candidate(candidate_id: int, status: str) -> dict:
     if status not in {"accepted", "rejected"}:
         raise ValueError("invalid knowledge review status")
@@ -300,6 +352,7 @@ def save_run_evaluation(run_id: str, verdict: str, note: str = "") -> dict:
     if verdict not in {"useful", "needs_work"}:
         raise ValueError("invalid run verdict")
     now = time.time()
+    bounded_note = str(note or "")[:2_000]
     with _connect() as conn:
         run = conn.execute("SELECT status FROM jobs WHERE id=?", (run_id,)).fetchone()
         if run is None:
@@ -315,8 +368,27 @@ def save_run_evaluation(run_id: str, verdict: str, note: str = "") -> dict:
                 note=excluded.note,
                 updated_at=excluded.updated_at
             """,
-            (run_id, verdict, str(note or "")[:2_000], now, now),
+            (run_id, verdict, bounded_note, now, now),
         )
+        # Human outcome feedback is a hard gate for automated learning. A
+        # negative verdict quarantines only still-pending proposals; a later
+        # correction to Useful restores those proposals for explicit review.
+        conn.execute(
+            "UPDATE knowledge_candidates SET human_verdict=?, human_note=? WHERE run_id=?",
+            (verdict, bounded_note, run_id),
+        )
+        if verdict == "needs_work":
+            conn.execute(
+                "UPDATE knowledge_candidates SET status='invalidated', reviewed_at=? "
+                "WHERE run_id=? AND status='pending'",
+                (now, run_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE knowledge_candidates SET status='pending', reviewed_at=NULL "
+                "WHERE run_id=? AND status='invalidated'",
+                (run_id,),
+            )
         row = conn.execute(
             "SELECT * FROM run_evaluations WHERE run_id=?", (run_id,)
         ).fetchone()

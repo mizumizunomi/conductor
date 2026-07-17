@@ -354,7 +354,7 @@ export default function App() {
     try {
       const saved = await api.saveRunEvaluation(consoleRun.id, verdict, note);
       setRunEvaluation(saved);
-      await refreshScorecards();
+      await Promise.all([refreshScorecards(), refreshKnowledge()]);
     } catch (err) {
       setEvaluationError(err.message);
     } finally {

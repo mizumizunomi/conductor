@@ -433,15 +433,19 @@ export default function InspectorPanel({
             )}
             {knowledgeCandidates.map((candidate) => {
               const busy = knowledgeBusy === candidate.id;
+              const humanValidated = candidate.human_verdict === "useful";
               return (
                 <article className="knowledge-card" key={candidate.id}>
                   <div className="knowledge-card-head">
                     <span className="agent-avatar codex">{candidate.agent_id.slice(0, 1).toUpperCase()}</span>
                     <div><strong>{candidate.agent_id}</strong><small>run #{candidate.run_id} · {Math.round(candidate.confidence * 100)}% confidence</small></div>
-                    <span className="status-chip queued">pending</span>
+                    <span className={`status-chip ${humanValidated ? "done" : "queued"}`}>{humanValidated ? "human validated" : "pending"}</span>
                   </div>
                   <h3>{candidate.title}</h3>
                   <p>{candidate.content}</p>
+                  {candidate.human_note && (
+                    <div className="knowledge-human-note"><span>Human review</span>{candidate.human_note}</div>
+                  )}
                   <div className="knowledge-evidence">
                     {(candidate.evidence || []).map((item) => <span key={item}>{item}</span>)}
                   </div>

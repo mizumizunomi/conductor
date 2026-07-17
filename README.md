@@ -29,6 +29,9 @@ Conductor is Roman's local control plane for Claude and Codex. One chat can run 
   Nothing reaches runtime memory until it is accepted; rejected proposals never enter prompts.
 - Finished runs can be labelled `Useful result` or `Needs work` with a review note. Agent scorecards keep
   technical completion separate from human usefulness and expose sample size before any adaptive routing.
+- Human outcome feedback gates learning candidates: `Needs work` quarantines pending experience as
+  invalidated; changing the verdict to `Useful` restores it for review. If already accepted memory is
+  relabelled later, Conductor appends an auditable correction instead of rewriting history silently.
 - Portable JSON backup of conversations, runs, agent definitions, agent memory, and learning proposals.
 - SQLite history with 90-day run retention. Legacy unthreaded runs are migrated into a visible imported thread.
 

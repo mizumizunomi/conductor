@@ -107,3 +107,32 @@ def reject(candidate_id: int) -> dict:
     if candidate["status"] != "pending":
         raise ValueError("knowledge candidate was already reviewed")
     return history.review_knowledge_candidate(candidate_id, "rejected")
+
+
+def record_feedback_transition(run_id: str, verdict: str) -> int:
+    """Append a correction/revalidation when reviewed memory is later relabelled.
+
+    Pending proposals are handled transactionally by ``save_run_evaluation``.
+    Accepted memory is append-only, so it cannot be silently deleted; an
+    explicit corrective note preserves the audit trail and changes the prompt's
+    latest instruction instead.
+    """
+    if verdict not in {"useful", "needs_work"}:
+        raise ValueError("invalid run verdict")
+    count = 0
+    for candidate in history.knowledge_candidates_for_run(run_id):
+        if candidate.get("status") != "accepted":
+            continue
+        if verdict == "needs_work":
+            message = (
+                f"[correction | human review | run #{run_id}] Do not generalize the previously "
+                "accepted experience from this run. The outcome was later marked Needs work."
+            )
+        else:
+            message = (
+                f"[revalidation | human review | run #{run_id}] The outcome was updated to Useful; "
+                "this supersedes an earlier negative correction for the same run."
+            )
+        memory.append(candidate["agent_id"], message)
+        count += 1
+    return count

@@ -40,7 +40,7 @@ def agent_scorecards(limit: int = 5_000) -> list[dict]:
             "total_duration_sec": 0.0,
             "input_tokens": 0,
             "output_tokens": 0,
-            "knowledge": {"pending": 0, "accepted": 0, "rejected": 0},
+            "knowledge": {"pending": 0, "accepted": 0, "rejected": 0, "invalidated": 0},
         }
         for agent in roster
     }
@@ -69,7 +69,7 @@ def agent_scorecards(limit: int = 5_000) -> list[dict]:
                 card["evaluated_runs"] += 1
                 card[f"{verdict}_runs"] += 1
 
-    for status in ("pending", "accepted", "rejected"):
+    for status in ("pending", "accepted", "rejected", "invalidated"):
         for candidate in history.list_knowledge_candidates(status=status, limit=limit):
             card = cards.get(candidate["agent_id"])
             if card:
