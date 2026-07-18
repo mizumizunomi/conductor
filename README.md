@@ -82,6 +82,11 @@ npm.cmd run test
 npm.cmd run build
 ```
 
+Frontend tests run through a small custom Node ESM loader (`frontend/test/register.mjs` +
+`jsx-loader.mjs`) that strips JSX via `esbuild` before Node's built-in test runner imports a
+`.jsx` file — not Jest or React Testing Library, matching the project's minimal-dependency stance.
+Component-level tests mount real components in `jsdom`.
+
 Formal pytest discovery is limited to `backend/tests`; old `_..._test.py` live probes are not collected because some of them touch runtime data or real models.
 
 ## Safety contract
@@ -111,7 +116,10 @@ Formal pytest discovery is limited to `backend/tests`; old `_..._test.py` live p
 Every new run opens the `Workspace` view. `Activity` follows normalized events from Claude and Codex:
 session state, agent messages, tool calls/results, commands and their output, file-change events,
 reasoning summaries exposed by the CLI, retries, cancellation, and terminal status. Actor lanes show
-which planner/specialist/verifier is producing each event; click a lane to filter it.
+which planner/specialist/verifier is producing each event, summarized as a human-readable current
+action ("Reading config.py" rather than a bare "Read" tool title) plus a rollup of what that agent
+has done so far (tool/command/file/error counts) — the raw event list stays available for anyone who
+wants the full log; click a lane to filter it.
 
 `Changes` polls Git while an agent works and refreshes an open diff in place. Files attributed to the
 selected run are marked `this run`. `Files` is a read-only directory browser, debounced workspace

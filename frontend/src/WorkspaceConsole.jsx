@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api.js";
 import { isRunning } from "./runState.js";
+import { describeEvent, formatActorCounts, summarizeActivity } from "./activitySummary.js";
 
 const ICONS = {
   command: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="m7 9 3 3-3 3m6 0h4" /></>,
@@ -21,6 +22,33 @@ function Icon({ kind }) {
 function timestamp(ts) {
   if (!ts) return "";
   return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+const PHASE_LABELS = {
+  planning: "Планирование",
+  verification: "Проверка",
+  synthesis: "Сборка ответа",
+  direct: "Прямой запуск",
+  queue: "Очередь",
+  control: "Управление",
+  learning: "Обучение",
+};
+
+function phaseLabel(phase) {
+  if (!phase) return "Рабочая сессия";
+  return PHASE_LABELS[phase] || phase.replaceAll(/[-_]/g, " ");
+}
+
+function statusLabel(status) {
+  if (status === "running") return "Активен";
+  if (status === "error") return "Ошибка";
+  return "Готово";
+}
+
+function engineLabel(engine) {
+  if (!engine) return "engine";
+  if (engine === "local") return "Local";
+  return engine.charAt(0).toUpperCase() + engine.slice(1);
 }
 
 function DiffView({ text }) {
@@ -83,14 +111,24 @@ export default function WorkspaceConsole({ run, cwd }) {
     ]),
     [run?.result?.artifacts, run?.steps]
   );
-  const actors = useMemo(() => {
-    const byName = new Map();
-    for (const event of activity) {
-      const name = event.agent || event.engine || "system";
-      byName.set(name, event);
-    }
-    return Array.from(byName, ([name, latest]) => ({ name, latest }));
-  }, [activity]);
+  const actorSummary = useMemo(
+    () => summarizeActivity(activity, { running: isRunning(run) }),
+    [activity, run?.status]
+  );
+  const agentActors = useMemo(
+    () => actorSummary
+      .filter((actor) => actor.name !== "system")
+      .sort((left, right) => {
+        const priority = { running: 0, error: 1, done: 2 };
+        return priority[left.status] - priority[right.status] || left.startedTs - right.startedTs;
+      }),
+    [actorSummary]
+  );
+  const taskByPhase = useMemo(
+    () => new Map((run?.plan?.steps || []).map((step) => [step.id, step.task])),
+    [run?.plan?.steps]
+  );
+  const activeActorCount = agentActors.filter((actor) => actor.status === "running").length;
   const visibleActivity = useMemo(
     () => actorFilter
       ? activity.filter((event) => (event.agent || event.engine || "system") === actorFilter)
@@ -243,6 +281,15 @@ export default function WorkspaceConsole({ run, cwd }) {
     setViewer({ type: "activity", title: event.title, content: event.detail, event });
   };
 
+  const inspectActor = (actor) => {
+    if (actorFilter === actor.name) {
+      setActorFilter("");
+      return;
+    }
+    setActorFilter(actor.name);
+    if (actor.lastEvent) inspectActivity(actor.lastEvent);
+  };
+
   const inspectChange = async (change) => {
     setError(null);
     setViewer({ type: "loading", title: change.path });
@@ -346,19 +393,64 @@ export default function WorkspaceConsole({ run, cwd }) {
         </div>
       </div>
 
-      <div className="agent-lanes" aria-label="Агенты текущего run">
-        <button className={!actorFilter ? "active" : ""} onClick={() => setActorFilter("")}>
-          <span className={`dot ${isRunning(run) ? "run" : "ok"}`} /> all
-        </button>
-        {actors.map(({ name, latest }) => (
-          <button key={name} className={actorFilter === name ? "active" : ""} onClick={() => setActorFilter(name)}>
-            <span className={`dot ${latest.kind === "error" ? "err" : isRunning(run) ? "run" : "ok"}`} />
-            {name}
-            <small>{latest.phase || latest.engine}</small>
-          </button>
-        ))}
-        {!actors.length && <span>agents появятся после старта run</span>}
-      </div>
+      <section className="agent-board" aria-labelledby="agent-board-title">
+        <div className="agent-board-head">
+          <div>
+            <span className="eyebrow">LIVE ORCHESTRATION</span>
+            <strong id="agent-board-title">Агенты в работе</strong>
+          </div>
+          <div className="agent-board-summary" aria-live="polite">
+            <span><b>{activeActorCount}</b> активно</span>
+            <span><b>{agentActors.length - activeActorCount}</b> завершено</span>
+            <button className={!actorFilter ? "active" : ""} onClick={() => setActorFilter("")}>Все события</button>
+          </div>
+        </div>
+
+        <div className="agent-islands" aria-label="Агенты текущего run">
+          {agentActors.map((actor) => {
+            const task = taskByPhase.get(actor.phase);
+            return (
+              <button
+                key={actor.name}
+                className={`agent-island ${actor.status} ${actorFilter === actor.name ? "selected" : ""}`}
+                onClick={() => inspectActor(actor)}
+                aria-pressed={actorFilter === actor.name}
+                aria-label={`${actor.name}: ${statusLabel(actor.status)}. ${actor.currentAction}`}
+              >
+                <span className={`agent-avatar ${actor.engine || "unknown"}`} aria-hidden="true">
+                  {actor.name.slice(0, 2).toUpperCase()}
+                </span>
+                <span className="agent-island-main">
+                  <span className="agent-island-topline">
+                    <strong>{actor.name}</strong>
+                    <span className={`agent-state ${actor.status}`}>
+                      <i className={`dot ${actor.status === "error" ? "err" : actor.status === "running" ? "run" : "ok"}`} />
+                      {statusLabel(actor.status)}
+                    </span>
+                  </span>
+                  <span className="agent-meta">
+                    <b className={`engine-badge ${actor.engine || "unknown"}`}>{engineLabel(actor.engine)}</b>
+                    <span>{phaseLabel(actor.phase)}</span>
+                  </span>
+                  <span className="agent-action-label">{actor.status === "running" ? "Сейчас делает" : "Последнее действие"}</span>
+                  <span className="agent-action">{actor.currentAction || "Ожидает следующее действие"}</span>
+                  {task && <span className="agent-task" title={task}>{task}</span>}
+                  <span className="agent-island-foot">
+                    <span>{formatActorCounts(actor.counts) || `${actor.eventCount} событий`}</span>
+                    <time>{timestamp(actor.lastTs)}</time>
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+          {!agentActors.length && (
+            <div className="agent-board-empty">
+              <Icon kind="reasoning" />
+              <span><strong>Агенты появятся здесь после старта run</strong><small>Conductor покажет роль, модель, этап и текущее действие каждого.</small></span>
+            </div>
+          )}
+        </div>
+      </section>
 
       <div className="workspace-console-body">
         <aside className="console-rail">
@@ -391,8 +483,8 @@ export default function WorkspaceConsole({ run, cwd }) {
                   >
                     <span className={`activity-icon ${event.kind}`}><Icon kind={event.kind} /></span>
                     <span className="activity-copy">
-                      <strong>{event.title}</strong>
-                      <small>{event.agent || event.engine || "system"}{event.phase ? ` · ${event.phase}` : ""}</small>
+                      <strong>{describeEvent(event)}</strong>
+                      <small>{event.agent || event.engine || "system"}{event.phase ? ` · ${phaseLabel(event.phase)}` : ""} · {event.title}</small>
                     </span>
                     <time>{timestamp(event.ts)}</time>
                   </button>
