@@ -2,6 +2,8 @@
 
 Conductor is Roman's local control plane for Claude and Codex. One chat can run a saved specialist directly or ask the orchestrator to plan, delegate, verify, and synthesize a result. It is a personal Workbench tool, not a hosted multi-user product.
 
+![Conductor orchestration workspace](docs/screenshots/main-view.png)
+
 ## What works now
 
 - Persistent conversation threads with prior-turn context, search, pin, archive, and restore.
