@@ -85,9 +85,9 @@ test("WorkspaceConsole renders a human-readable current action per agent, not ju
     // The raw event title is "Read"; the summarized action line must be the
     // human-readable form activitySummary.js derives from it, proving the
     // component actually wires the summary in and doesn't just show the log.
-    assert.match(boardText, /Читает/, "should show the humanized action, not the bare tool name");
+    assert.match(boardText, /Reading/, "should show the humanized action, not the bare tool name");
     assert.match(boardText, /Claude/, "should identify the model engine running the agent");
-    assert.match(boardText, /Активен/, "should expose the agent status in text, not color alone");
+    assert.match(boardText, /Active/, "should expose the agent status in text, not color alone");
   } finally {
     await act(async () => {
       root.unmount();

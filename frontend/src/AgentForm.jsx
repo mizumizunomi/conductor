@@ -64,9 +64,9 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
 
   const submit = async () => {
     setError(null);
-    if (!form.name.trim()) return setError("Имя обязательно");
-    if (!form.id.trim()) return setError("Не удалось вывести id из имени - используй латиницу");
-    if (!form.prompt.trim()) return setError("Системный промпт обязателен");
+    if (!form.name.trim()) return setError("Name is required");
+    if (!form.id.trim()) return setError("Could not derive an id from the name - use Latin characters");
+    if (!form.prompt.trim()) return setError("System prompt is required");
 
     setBusy(true);
     try {
@@ -84,15 +84,15 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
     <div className="modal-backdrop" onClick={onCancel}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h2>{isEdit ? `Агент: ${agent.name}` : "Новый агент"}</h2>
-          <button className="icon-btn" onClick={onCancel} title="Закрыть">
+          <h2>{isEdit ? `Agent: ${agent.name}` : "New agent"}</h2>
+          <button className="icon-btn" onClick={onCancel} title="Close">
             ✕
           </button>
         </div>
 
         <div className="modal-body">
           <label className="field">
-            <span>Имя</span>
+            <span>Name</span>
             <input
               value={form.name}
               onChange={(e) => onNameChange(e.target.value)}
@@ -102,22 +102,22 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
           </label>
 
           <label className="field">
-            <span>id {isEdit && <em className="muted">(нельзя менять)</em>}</span>
+            <span>id {isEdit && <em className="muted">(cannot be changed)</em>}</span>
             <input value={form.id} disabled readOnly />
           </label>
 
           <label className="field">
-            <span>Описание</span>
+            <span>Description</span>
             <input
               value={form.description}
               onChange={(e) => set("description", e.target.value)}
-              placeholder="Когда звать этого агента"
+              placeholder="When to call this agent"
             />
           </label>
 
           <div className="field-row">
             <label className="field">
-              <span>Движок</span>
+              <span>Engine</span>
               <select value={form.engine} onChange={(e) => onEngineChange(e.target.value)}>
                 {(caps?.engines ?? ["claude", "codex"]).map((e) => (
                   <option key={e} value={e}>
@@ -128,7 +128,7 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
             </label>
 
             <label className="field">
-              <span>Модель</span>
+              <span>Model</span>
               {form.engine === "claude" ? (
                 <select value={form.model} onChange={(e) => set("model", e.target.value)}>
                   {claudeModels.map((m) => (
@@ -143,7 +143,7 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
             </label>
 
             <label className="field">
-              <span>Нагрузка</span>
+              <span>Effort</span>
               <select value={form.effort} onChange={(e) => set("effort", e.target.value)}>
                 {effortOptions(caps, form.engine).map((option) => (
                   <option key={option.value} value={option.value}>
@@ -158,11 +158,11 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
               real file-writing to this agent. */}
           {form.engine === "codex" && (
             <label className="field">
-              <span>Максимальный доступ агента (Codex)</span>
+              <span>Maximum agent access (Codex)</span>
               <select value={form.sandbox} onChange={(e) => set("sandbox", e.target.value)}>
-                <option value="">только чтение (read-only)</option>
-                <option value="workspace-write">запись в рабочей папке (workspace-write)</option>
-                <option value="danger-full-access">полный доступ (danger-full-access)</option>
+                <option value="">read-only</option>
+                <option value="workspace-write">write in working folder (workspace-write)</option>
+                <option value="danger-full-access">full access (danger-full-access)</option>
               </select>
             </label>
           )}
@@ -175,7 +175,7 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
                   checked={form.thinking ?? true}
                   onChange={(e) => set("thinking", e.target.checked)}
                 />
-                <span>Thinking по умолчанию для этого агента</span>
+                <span>Thinking on by default for this agent</span>
               </label>
               <label className="field">
                 <span>Permission mode</span>
@@ -209,11 +209,11 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
           )}
 
           <label className="field">
-            <span>Системный промпт</span>
+            <span>System prompt</span>
             <textarea
               value={form.prompt}
               onChange={(e) => set("prompt", e.target.value)}
-              placeholder="Кто этот агент и как он работает…"
+              placeholder="Who this agent is and how it works…"
               rows={8}
             />
           </label>
@@ -224,15 +224,15 @@ export default function AgentForm({ agent, caps, onSave, onCancel, onDelete }) {
         <div className="modal-foot">
           {isEdit && agent.editable && (
             <button className="danger" onClick={() => onDelete(agent.id)} disabled={busy}>
-              Удалить
+              Delete
             </button>
           )}
           <span className="spacer" />
           <button onClick={onCancel} disabled={busy}>
-            Отмена
+            Cancel
           </button>
           <button className="send" onClick={submit} disabled={busy}>
-            {busy ? "…" : "Сохранить"}
+            {busy ? "…" : "Save"}
           </button>
         </div>
       </div>

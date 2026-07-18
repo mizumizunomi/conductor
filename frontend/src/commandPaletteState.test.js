@@ -4,13 +4,13 @@ import { filterPaletteItems, movePaletteIndex } from "./commandPaletteState.js";
 
 const items = [
   { label: "Open Workspace", hint: "Files and checks", keywords: "code" },
-  { label: "New thread", hint: "Start a conversation", keywords: "новый чат" },
+  { label: "New thread", hint: "Start a conversation", keywords: "new chat" },
   { label: "Export backup", hint: "Download JSON" },
 ];
 
-test("command palette searches labels, hints and localized keywords", () => {
+test("command palette searches labels, hints and keywords", () => {
   assert.equal(filterPaletteItems(items, "checks")[0].label, "Open Workspace");
-  assert.equal(filterPaletteItems(items, "новый")[0].label, "New thread");
+  assert.equal(filterPaletteItems(items, "new chat")[0].label, "New thread");
   assert.equal(filterPaletteItems(items, "json")[0].label, "Export backup");
 });
 

@@ -6,7 +6,7 @@ Conductor is Roman's local control plane for Claude and Codex. One chat can run 
 
 - Persistent conversation threads with prior-turn context, search, pin, archive, and restore.
 - Direct Claude/Codex runs plus automatic multi-agent orchestration.
-- Explicit composer roles: `Claude - оркестратор` is the default; `Codex - исполнитель` is a
+- Explicit composer roles: `Claude - orchestrator` is the default; `Codex - executor` is a
   direct workspace-write continuity path when Claude is unavailable.
 - Engine-specific Effort controls: Claude exposes Low/Medium/High/Extra High/Max/Ultracode plus
   independent Thinking; Codex exposes Light/Medium/High/Extra High/Ultra plus independent Fast.

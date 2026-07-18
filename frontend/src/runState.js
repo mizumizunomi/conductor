@@ -35,7 +35,7 @@ export function runsToMessages(runs) {
       if (!promptText) return [];
       const engineLabel = run.params?.engine || "agent";
       const replyText =
-        run.result?.full_text || run.result?.result || run.error || "(пустой ответ)";
+        run.result?.full_text || run.result?.result || run.error || "(empty response)";
       const secs =
         run.finished_at && run.started_at ? run.finished_at - run.started_at : null;
       const counts = run.counts || {};

@@ -25,24 +25,24 @@ function timestamp(ts) {
 }
 
 const PHASE_LABELS = {
-  planning: "Планирование",
-  verification: "Проверка",
-  synthesis: "Сборка ответа",
-  direct: "Прямой запуск",
-  queue: "Очередь",
-  control: "Управление",
-  learning: "Обучение",
+  planning: "Planning",
+  verification: "Verification",
+  synthesis: "Composing reply",
+  direct: "Direct run",
+  queue: "Queue",
+  control: "Control",
+  learning: "Learning",
 };
 
 function phaseLabel(phase) {
-  if (!phase) return "Рабочая сессия";
+  if (!phase) return "Work session";
   return PHASE_LABELS[phase] || phase.replaceAll(/[-_]/g, " ");
 }
 
 function statusLabel(status) {
-  if (status === "running") return "Активен";
-  if (status === "error") return "Ошибка";
-  return "Готово";
+  if (status === "running") return "Active";
+  if (status === "error") return "Error";
+  return "Done";
 }
 
 function engineLabel(engine) {
@@ -89,7 +89,7 @@ export default function WorkspaceConsole({ run, cwd }) {
   const [changes, setChanges] = useState([]);
   const [isGit, setIsGit] = useState(true);
   const [selectedActivity, setSelectedActivity] = useState(null);
-  const [viewer, setViewer] = useState({ type: "empty", title: "Выбери событие или файл" });
+  const [viewer, setViewer] = useState({ type: "empty", title: "Select an event or file" });
   const [error, setError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [follow, setFollow] = useState(true);
@@ -186,7 +186,7 @@ export default function WorkspaceConsole({ run, cwd }) {
 
   useEffect(() => {
     setDirectory("");
-    setViewer({ type: "empty", title: "Выбери событие или файл" });
+    setViewer({ type: "empty", title: "Select an event or file" });
     setSelectedActivity(null);
     setFollow(true);
     setSearchMatches([]);
@@ -195,7 +195,7 @@ export default function WorkspaceConsole({ run, cwd }) {
   useEffect(() => {
     setActorFilter("");
     setSelectedActivity(null);
-    setViewer({ type: "empty", title: "Выбери событие или файл" });
+    setViewer({ type: "empty", title: "Select an event or file" });
     setFollow(true);
   }, [run?.id]);
 
@@ -372,7 +372,7 @@ export default function WorkspaceConsole({ run, cwd }) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1200);
     } catch {
-      setError("Browser не разрешил доступ к clipboard.");
+      setError("The browser did not allow clipboard access.");
     }
   };
 
@@ -387,7 +387,7 @@ export default function WorkspaceConsole({ run, cwd }) {
         <div className="workspace-head-actions">
           <span className="console-stat">{activity.length} events</span>
           <span className="console-stat">{changes.length} changes</span>
-          <button className="icon-btn console-refresh" onClick={refreshWorkspace} disabled={refreshing} aria-label="Обновить workspace">
+          <button className="icon-btn console-refresh" onClick={refreshWorkspace} disabled={refreshing} aria-label="Refresh workspace">
             <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="M20 7v5h-5M4 17v-5h5" /><path d="M18 12a6 6 0 0 0-10-4L4 12m2 0a6 6 0 0 0 10 4l4-4" /></svg>
           </button>
         </div>
@@ -397,16 +397,16 @@ export default function WorkspaceConsole({ run, cwd }) {
         <div className="agent-board-head">
           <div>
             <span className="eyebrow">LIVE ORCHESTRATION</span>
-            <strong id="agent-board-title">Агенты в работе</strong>
+            <strong id="agent-board-title">Agents at work</strong>
           </div>
           <div className="agent-board-summary" aria-live="polite">
-            <span><b>{activeActorCount}</b> активно</span>
-            <span><b>{agentActors.length - activeActorCount}</b> завершено</span>
-            <button className={!actorFilter ? "active" : ""} onClick={() => setActorFilter("")}>Все события</button>
+            <span><b>{activeActorCount}</b> active</span>
+            <span><b>{agentActors.length - activeActorCount}</b> done</span>
+            <button className={!actorFilter ? "active" : ""} onClick={() => setActorFilter("")}>All events</button>
           </div>
         </div>
 
-        <div className="agent-islands" aria-label="Агенты текущего run">
+        <div className="agent-islands" aria-label="Agents in the current run">
           {agentActors.map((actor) => {
             const task = taskByPhase.get(actor.phase);
             return (
@@ -432,11 +432,11 @@ export default function WorkspaceConsole({ run, cwd }) {
                     <b className={`engine-badge ${actor.engine || "unknown"}`}>{engineLabel(actor.engine)}</b>
                     <span>{phaseLabel(actor.phase)}</span>
                   </span>
-                  <span className="agent-action-label">{actor.status === "running" ? "Сейчас делает" : "Последнее действие"}</span>
-                  <span className="agent-action">{actor.currentAction || "Ожидает следующее действие"}</span>
+                  <span className="agent-action-label">{actor.status === "running" ? "Doing now" : "Last action"}</span>
+                  <span className="agent-action">{actor.currentAction || "Waiting for next action"}</span>
                   {task && <span className="agent-task" title={task}>{task}</span>}
                   <span className="agent-island-foot">
-                    <span>{formatActorCounts(actor.counts) || `${actor.eventCount} событий`}</span>
+                    <span>{formatActorCounts(actor.counts) || `${actor.eventCount} events`}</span>
                     <time>{timestamp(actor.lastTs)}</time>
                   </span>
                 </span>
@@ -446,7 +446,7 @@ export default function WorkspaceConsole({ run, cwd }) {
           {!agentActors.length && (
             <div className="agent-board-empty">
               <Icon kind="reasoning" />
-              <span><strong>Агенты появятся здесь после старта run</strong><small>Conductor покажет роль, модель, этап и текущее действие каждого.</small></span>
+              <span><strong>Agents will appear here once a run starts</strong><small>Conductor shows each one's role, model, phase, and current action.</small></span>
             </div>
           )}
         </div>
@@ -471,10 +471,10 @@ export default function WorkspaceConsole({ run, cwd }) {
             {mode === "activity" && (
               <>
                 <div className="console-list-tools">
-                  <span>{run ? `run #${run.id}` : "нет выбранного run"}</span>
+                  <span>{run ? `run #${run.id}` : "no run selected"}</span>
                   <button className={follow ? "active" : ""} onClick={() => setFollow((value) => !value)}>follow live</button>
                 </div>
-                {!activity.length && <div className="console-empty">Structured activity появится при следующем запуске агента.</div>}
+                {!activity.length && <div className="console-empty">Structured activity will appear on the next agent run.</div>}
                 {visibleActivity.map((event) => (
                   <button
                     className={`activity-row ${selectedActivity?.seq === event.seq ? "selected" : ""}`}
@@ -494,8 +494,8 @@ export default function WorkspaceConsole({ run, cwd }) {
 
             {mode === "changes" && (
               <>
-                <div className="console-filter"><input value={listQuery} onChange={(event) => setListQuery(event.target.value)} placeholder="Filter changed files" aria-label="Фильтр изменённых файлов" /></div>
-                {!isGit && <div className="console-empty">Этот workspace не является Git repository.</div>}
+                <div className="console-filter"><input value={listQuery} onChange={(event) => setListQuery(event.target.value)} placeholder="Filter changed files" aria-label="Filter changed files" /></div>
+                {!isGit && <div className="console-empty">This workspace is not a Git repository.</div>}
                 {isGit && !changes.length && <div className="console-empty">Working tree clean.</div>}
                 {visibleChanges.map((change) => (
                   <button className="file-row" key={`${change.status}:${change.path}`} onClick={() => inspectChange(change)}>
@@ -513,11 +513,11 @@ export default function WorkspaceConsole({ run, cwd }) {
                   <button onClick={parentDirectory} disabled={!directory}>← up</button>
                   <span title={directory}>{directory || "/"}</span>
                 </div>
-                <div className="console-filter"><input value={listQuery} onChange={(event) => setListQuery(event.target.value)} placeholder="Search workspace (2+ chars)" aria-label="Поиск по workspace" /></div>
+                <div className="console-filter"><input value={listQuery} onChange={(event) => setListQuery(event.target.value)} placeholder="Search workspace (2+ chars)" aria-label="Search workspace" /></div>
                 {normalizedQuery.length >= 2 ? (
                   <>
-                    {searching && <div className="console-empty">Поиск по коду…</div>}
-                    {!searching && !searchMatches.length && <div className="console-empty">Совпадений нет.</div>}
+                    {searching && <div className="console-empty">Searching code…</div>}
+                    {!searching && !searchMatches.length && <div className="console-empty">No matches.</div>}
                     {searchMatches.map((match) => (
                       <button className="file-row search-row" key={`${match.path}:${match.line}`} onClick={() => inspectFile({ ...match, kind: "file" })}>
                         <span className="search-line">{match.line}</span>
@@ -527,7 +527,7 @@ export default function WorkspaceConsole({ run, cwd }) {
                   </>
                 ) : (
                   <>
-                    {!tree.length && <div className="console-empty">Папка пуста.</div>}
+                    {!tree.length && <div className="console-empty">Folder is empty.</div>}
                     {visibleTree.map((entry) => (
                       <button className="file-row" key={entry.path} onClick={() => inspectFile(entry)}>
                         <span className="file-kind"><Icon kind={entry.kind === "directory" ? "folder" : "file"} /></span>
@@ -546,7 +546,7 @@ export default function WorkspaceConsole({ run, cwd }) {
                   <span>{verificationRun ? `${verificationRun.status} · run #${verificationRun.id}` : "project verification"}</span>
                   {isRunning(verificationRun) && <button className="danger" onClick={cancelVerification}>cancel</button>}
                 </div>
-                {!checks.length && <div className="console-empty">Для этого workspace не найдены test/build/lint scripts или pytest.</div>}
+                {!checks.length && <div className="console-empty">No test/build/lint scripts or pytest were found for this workspace.</div>}
                 {checks.map((check) => {
                   const active = isRunning(verificationRun) && verificationRun.params?.check === check.id;
                   const latest = verificationRun?.params?.check === check.id ? verificationRun.status : null;
@@ -573,29 +573,29 @@ export default function WorkspaceConsole({ run, cwd }) {
             {viewer.event && <span className="badge">{viewer.event.kind}</span>}
             {viewer.language && <span className="badge">{viewer.language}</span>}
             {viewer.content && (
-              <button className="viewer-copy" onClick={copyViewer} aria-label="Скопировать содержимое">
+              <button className="viewer-copy" onClick={copyViewer} aria-label="Copy content">
                 <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V4H4v12h4" /></svg>
                 {copied ? "copied" : "copy"}
               </button>
             )}
           </div>
           <div className="viewer-body">
-            {viewer.type === "diff" && (viewer.content ? <DiffView text={viewer.content} /> : <div className="console-empty">Для файла нет текстового diff.</div>)}
+            {viewer.type === "diff" && (viewer.content ? <DiffView text={viewer.content} /> : <div className="console-empty">No text diff for this file.</div>)}
             {viewer.type === "file" && <FileView content={viewer.content} focusLine={viewer.line} />}
-            {viewer.type === "activity" && <pre className="activity-detail">{viewer.content || "Событие без дополнительного вывода."}</pre>}
-            {viewer.type === "terminal" && <pre className="activity-detail terminal-output">{viewer.content || "Ожидание вывода…"}</pre>}
-            {viewer.type === "loading" && <div className="console-empty">Загрузка…</div>}
+            {viewer.type === "activity" && <pre className="activity-detail">{viewer.content || "No extra output for this event."}</pre>}
+            {viewer.type === "terminal" && <pre className="activity-detail terminal-output">{viewer.content || "Waiting for output…"}</pre>}
+            {viewer.type === "loading" && <div className="console-empty">Loading…</div>}
             {viewer.type === "error" && <div className="console-error">{viewer.content}</div>}
             {viewer.type === "empty" && (
               <div className="viewer-placeholder">
                 <Icon kind="command" />
-                <strong>Работа агента будет здесь</strong>
-                <span>Команды, tool calls, code, files и diff остаются внутри Conductor.</span>
+                <strong>Agent activity will show up here</strong>
+                <span>Commands, tool calls, code, files, and diffs stay inside Conductor.</span>
               </div>
             )}
             <div ref={viewerEnd} />
           </div>
-          {viewer.truncated && <div className="viewer-warning">Diff обрезан для производительности.</div>}
+          {viewer.truncated && <div className="viewer-warning">Diff truncated for performance.</div>}
           {error && <div className="viewer-warning error" role="alert">{error}</div>}
         </div>
       </div>

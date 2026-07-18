@@ -14,18 +14,18 @@ const COUNT_BUCKET = {
 };
 
 const TOOL_VERBS = {
-  read: "Читает",
-  write: "Пишет",
-  edit: "Правит",
-  grep: "Ищет",
-  glob: "Ищет файлы",
-  bash: "Выполняет",
-  powershell: "Выполняет",
-  webfetch: "Открывает",
-  websearch: "Ищет в вебе",
-  toolsearch: "Подбирает инструмент",
-  todowrite: "Обновляет план",
-  task: "Запускает субагента",
+  read: "Reading",
+  write: "Writing",
+  edit: "Editing",
+  grep: "Searching",
+  glob: "Finding files",
+  bash: "Running",
+  powershell: "Running",
+  webfetch: "Fetching",
+  websearch: "Searching the web",
+  toolsearch: "Picking a tool",
+  todowrite: "Updating plan",
+  task: "Starting subagent",
 };
 
 const TERMINAL_TITLE = /(completed|finished|failed)/i;
@@ -54,26 +54,26 @@ export function describeEvent(event) {
   const title = String(event.title || "").trim();
   if (kind === "tool") {
     const input = parseDetailObject(event.detail);
-    const verb = TOOL_VERBS[title.toLowerCase()] || (title ? `Использует ${title}` : "Использует инструмент");
+    const verb = TOOL_VERBS[title.toLowerCase()] || (title ? `Using ${title}` : "Using a tool");
     const target =
       input?.file_path ?? input?.path ?? input?.pattern ?? input?.command ?? input?.query ?? input?.url;
     const short = shortTarget(target);
     return short ? `${verb}: ${short}` : verb;
   }
-  if (kind === "command") return `Выполняет: ${shortTarget(title) || "команду"}`;
-  if (kind === "file") return "Меняет файлы в workspace";
-  if (kind === "reasoning") return "Обдумывает следующий шаг";
-  if (kind === "message") return "Формирует ответ";
-  if (kind === "tool_result") return "Разбирает результат инструмента";
-  if (kind === "error") return title ? `Ошибка: ${title}` : "Ошибка";
+  if (kind === "command") return `Running: ${shortTarget(title) || "command"}`;
+  if (kind === "file") return "Changing files in workspace";
+  if (kind === "reasoning") return "Thinking through the next step";
+  if (kind === "message") return "Composing a reply";
+  if (kind === "tool_result") return "Parsing tool result";
+  if (kind === "error") return title ? `Error: ${title}` : "Error";
   if (kind === "status") {
-    if (/completed|finished/i.test(title)) return "Завершил работу";
-    if (/started/i.test(title)) return title === "Run started" ? "Run запущен" : "Начинает работу";
-    if (/cancel/i.test(title)) return "Останавливает работу";
-    if (/pause/i.test(title)) return "Приостанавливает работу";
-    if (/resume/i.test(title)) return "Возобновляет работу";
+    if (/completed|finished/i.test(title)) return "Finished";
+    if (/started/i.test(title)) return title === "Run started" ? "Run started" : "Starting";
+    if (/cancel/i.test(title)) return "Stopping";
+    if (/pause/i.test(title)) return "Pausing";
+    if (/resume/i.test(title)) return "Resuming";
   }
-  return title || "Работает";
+  return title || "Working";
 }
 
 function isTerminalEvent(event) {

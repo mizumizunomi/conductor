@@ -8,14 +8,14 @@ test("describeEvent turns a Read tool call into a human action line", () => {
     title: "Read",
     detail: JSON.stringify({ file_path: "C:\\repo\\backend\\app\\config.py" }),
   });
-  assert.equal(line, "Читает: config.py");
+  assert.equal(line, "Reading: config.py");
 });
 
 test("describeEvent falls back gracefully when detail is not JSON", () => {
-  assert.equal(describeEvent({ kind: "tool", title: "Bash", detail: "not json" }), "Выполняет");
-  assert.equal(describeEvent({ kind: "reasoning" }), "Обдумывает следующий шаг");
-  assert.equal(describeEvent({ kind: "status", title: "Codex thread started" }), "Начинает работу");
-  assert.equal(describeEvent({ kind: "status", title: "Claude completed" }), "Завершил работу");
+  assert.equal(describeEvent({ kind: "tool", title: "Bash", detail: "not json" }), "Running");
+  assert.equal(describeEvent({ kind: "reasoning" }), "Thinking through the next step");
+  assert.equal(describeEvent({ kind: "status", title: "Codex thread started" }), "Starting");
+  assert.equal(describeEvent({ kind: "status", title: "Claude completed" }), "Finished");
   assert.equal(describeEvent(null), "");
 });
 
@@ -51,7 +51,7 @@ test("an actor with a very recent event is running while the run is active", () 
   ];
   const [analyst] = summarizeActivity(activity, { running: true });
   assert.equal(analyst.status, "running");
-  assert.equal(analyst.currentAction, "Читает");
+  assert.equal(analyst.currentAction, "Reading");
 });
 
 test("parallel actors stay active until their own terminal event arrives", () => {
@@ -74,7 +74,7 @@ test("summaries expose engine, phase, and the last meaningful action for agent c
   const [actor] = summarizeActivity(activity, { running: true });
   assert.equal(actor.engine, "claude");
   assert.equal(actor.phase, "analysis");
-  assert.equal(actor.currentAction, "Ищет: TODO");
+  assert.equal(actor.currentAction, "Searching: TODO");
   assert.equal(actor.lastEvent.seq, 2);
   assert.equal(actor.recentEvents.length, 2);
 });

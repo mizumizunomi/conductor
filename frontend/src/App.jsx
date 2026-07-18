@@ -10,10 +10,10 @@ import { capacityState } from "./usageState.js";
 import { effortOptions, effortTitle, normalizeEffort } from "./effortState.js";
 
 const QUICK_STARTS = [
-  { label: "Build a feature", prompt: "Изучи выбранный проект, предложи краткий план и реализуй следующую фичу: " },
-  { label: "Fix a bug", prompt: "Найди причину следующей проблемы, исправь её и проверь тестами: " },
-  { label: "Audit workspace", prompt: "Проведи технический аудит выбранного workspace. Найди самые важные риски и предложи приоритетный план исправлений." },
-  { label: "Improve UX", prompt: "Проанализируй текущий интерфейс проекта и реализуй наиболее ценные UX-улучшения с проверкой build/tests." },
+  { label: "Build a feature", prompt: "Study the selected project, propose a short plan, and implement the next feature: " },
+  { label: "Fix a bug", prompt: "Find the root cause of the following issue, fix it, and verify with tests: " },
+  { label: "Audit workspace", prompt: "Run a technical audit of the selected workspace. Find the most important risks and propose a prioritized fix plan." },
+  { label: "Improve UX", prompt: "Analyze the project's current interface and implement the highest-value UX improvements, verified by build/tests." },
 ];
 
 function storedBoolean(key, fallback) {
@@ -411,7 +411,7 @@ export default function App() {
 
   const archiveConv = async (id, e) => {
     e?.stopPropagation();
-    if (!window.confirm("Убрать беседу в архив? История останется доступна.")) return;
+    if (!window.confirm("Archive this thread? History stays accessible.")) return;
     const activeRun = runsByConv[id];
     if (isRunning(activeRun)) {
       await api.cancelRun(activeRun.id).catch(() => {});
@@ -449,7 +449,7 @@ export default function App() {
 
   const renameConv = async (conversation, e) => {
     e?.stopPropagation();
-    const title = window.prompt("Название беседы", conversation.title || "");
+    const title = window.prompt("Thread title", conversation.title || "");
     if (!title?.trim()) return;
     await api.renameConversation(conversation.id, title.trim());
     refreshConversations();
@@ -462,7 +462,7 @@ export default function App() {
       const meta = await api.uploadFile(file);
       setAttachments((a) => [...a, meta]);
     } catch (err) {
-      setMessages((m) => [...m, { role: "error", text: `загрузка не удалась: ${err.message}` }]);
+      setMessages((m) => [...m, { role: "error", text: `upload failed: ${err.message}` }]);
     }
   };
 
@@ -533,7 +533,7 @@ export default function App() {
   };
 
   const clearCurrentAgentMemory = async () => {
-    if (!memoryAgent || !window.confirm("Очистить память этого агента?")) return;
+    if (!memoryAgent || !window.confirm("Clear this agent's memory?")) return;
     setMemoryBusy(true);
     setMemoryError(null);
     try {
@@ -722,12 +722,12 @@ export default function App() {
   };
 
   const statusDot = bootError ? "err" : anyBusy ? "run" : health?.ok ? "ok" : "";
-  const normalizedQuery = conversationQuery.trim().toLocaleLowerCase("ru");
+  const normalizedQuery = conversationQuery.trim().toLocaleLowerCase();
   const visibleConversations = normalizedQuery
-    ? conversations.filter((c) => (c.title || "").toLocaleLowerCase("ru").includes(normalizedQuery))
+    ? conversations.filter((c) => (c.title || "").toLocaleLowerCase().includes(normalizedQuery))
     : conversations;
   const visibleArchived = normalizedQuery
-    ? archivedConversations.filter((c) => (c.title || "").toLocaleLowerCase("ru").includes(normalizedQuery))
+    ? archivedConversations.filter((c) => (c.title || "").toLocaleLowerCase().includes(normalizedQuery))
     : archivedConversations;
   const runArtifactFiles = Array.from(new Set([
     ...(run?.result?.artifacts?.changed_files || []),
@@ -764,15 +764,15 @@ export default function App() {
   };
 
   const commandItems = [
-    { id: "new-chat", label: "New thread", hint: "Start a clean conversation", group: "Action", icon: "chat", keywords: "новый чат", onSelect: newConversation },
+    { id: "new-chat", label: "New thread", hint: "Start a clean conversation", group: "Action", icon: "chat", keywords: "new chat", onSelect: newConversation },
     { id: "view-chat", label: "Open Chat", hint: "Conversation and composer", group: "View", icon: "chat", onSelect: () => setMainView("chat") },
     { id: "view-workspace", label: "Open Workspace", hint: "Activity, files, diffs and checks", group: "View", icon: "workspace", onSelect: () => setMainView("workspace") },
     { id: "focus-composer", label: "Focus composer", hint: "Shortcut Ctrl K", group: "Action", icon: "action", onSelect: () => promptRef.current?.focus() },
     { id: "toggle-threads", label: `${sidebarOpen ? "Hide" : "Show"} thread sidebar`, hint: "Shortcut Ctrl B", group: "Layout", icon: "panel", onSelect: () => setSidebarOpen((value) => !value) },
     { id: "toggle-inspector", label: `${inspectorOpen ? "Hide" : "Show"} inspector`, hint: "Shortcut Ctrl \\", group: "Layout", icon: "panel", onSelect: toggleInspector },
     { id: "create-agent", label: "Create agent", hint: "Add a saved specialist role", group: "Action", icon: "agent", onSelect: () => { setInspectorOpen(true); setInspectorTab("agents"); setEditing({}); } },
-    { id: "knowledge-inbox", label: "Open knowledge inbox", hint: `${knowledgeCandidates.length} learning proposals`, group: "Agent", icon: "agent", keywords: "memory learning knowledge память обучение", onSelect: () => { setInspectorOpen(true); setInspectorTab("knowledge"); } },
-    { id: "provider-usage", label: "Open provider usage", hint: "Claude and Codex remaining limits", group: "System", icon: "action", keywords: "usage limits claude codex лимиты", onSelect: openUsage },
+    { id: "knowledge-inbox", label: "Open knowledge inbox", hint: `${knowledgeCandidates.length} learning proposals`, group: "Agent", icon: "agent", keywords: "memory learning knowledge", onSelect: () => { setInspectorOpen(true); setInspectorTab("knowledge"); } },
+    { id: "provider-usage", label: "Open provider usage", hint: "Claude and Codex remaining limits", group: "System", icon: "action", keywords: "usage limits claude codex", onSelect: openUsage },
     { id: "export", label: "Export backup", hint: "Download local workspace snapshot", group: "System", icon: "export", onSelect: exportBackup },
     ...visibleConversations.slice(0, 6).map((conversation) => ({
       id: `thread-${conversation.id}`,
@@ -780,7 +780,7 @@ export default function App() {
       hint: "Open conversation",
       group: "Thread",
       icon: "thread",
-      keywords: "conversation беседа",
+      keywords: "conversation",
       onSelect: () => openConversation(conversation.id),
     })),
     ...agents.slice(0, 6).map((agent) => ({
@@ -803,7 +803,7 @@ export default function App() {
             <svg viewBox="0 0 32 32" aria-hidden="true" className="brand-logo"><path d="M16 4 27 16 16 28 5 16z" /><path d="m11 16 5-6 5 6-5 6z" /></svg>
             <span><strong>Conductor</strong><small>local orchestration</small></span>
           </div>
-          <button className="sidebar-collapse" onClick={() => setSidebarOpen(false)} aria-label="Скрыть список бесед" title="Hide sidebar · Ctrl/Cmd+B">
+          <button className="sidebar-collapse" onClick={() => setSidebarOpen(false)} aria-label="Hide thread list" title="Hide sidebar · Ctrl/Cmd+B">
             <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg>
           </button>
         </div>
@@ -817,14 +817,14 @@ export default function App() {
             type="search"
             value={conversationQuery}
             onChange={(e) => setConversationQuery(e.target.value)}
-            placeholder="Поиск бесед"
-            aria-label="Поиск бесед"
+            placeholder="Search threads"
+            aria-label="Search threads"
           />
         </div>
         <div className="sidebar-label"><span>Threads</span><b>{visibleConversations.length}</b></div>
         <div className="conv-list">
           {visibleConversations.length === 0 && (
-            <div className="conv-empty">Пока нет бесед.</div>
+            <div className="conv-empty">No threads yet.</div>
           )}
           {visibleConversations.map((c) => (
             <div
@@ -834,14 +834,14 @@ export default function App() {
               title={c.title}
             >
               {["queued", "running"].includes(runsByConv[c.id]?.status) && (
-                <span className="dot run" title="Задача выполняется" />
+                <span className="dot run" title="Task running" />
               )}
-              <span className="conv-title">{c.title || "Без названия"}</span>
+              <span className="conv-title">{c.title || "Untitled"}</span>
               <button
                 className={`conv-action ${c.pinned ? "is-pinned" : ""}`}
                 onClick={(e) => togglePin(c, e)}
-                title={c.pinned ? "Открепить" : "Закрепить"}
-                aria-label={`${c.pinned ? "Открепить" : "Закрепить"} ${c.title || "беседу"}`}
+                title={c.pinned ? "Unpin" : "Pin"}
+                aria-label={`${c.pinned ? "Unpin" : "Pin"} ${c.title || "thread"}`}
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">
                   <path d="m14 4 6 6-3 1-4 4-1 4-2-2-5 5-2-2 5-5-2-2 4-1 4-4z" />
@@ -850,8 +850,8 @@ export default function App() {
               <button
                 className="conv-action"
                 onClick={(e) => renameConv(c, e)}
-                title="Переименовать беседу"
-                aria-label={`Переименовать ${c.title || "беседу"}`}
+                title="Rename thread"
+                aria-label={`Rename ${c.title || "thread"}`}
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">
                   <path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10z" /><path d="m14 7 3 3" />
@@ -860,8 +860,8 @@ export default function App() {
               <button
                 className="conv-del"
                 onClick={(e) => archiveConv(c.id, e)}
-                title="Архивировать беседу"
-                aria-label={`Архивировать ${c.title || "беседу"}`}
+                title="Archive thread"
+                aria-label={`Archive ${c.title || "thread"}`}
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">
                   <path d="M4 7h16v13H4zM3 3h18v4H3zM9 11h6" />
@@ -871,17 +871,17 @@ export default function App() {
           ))}
           {archivedConversations.length > 0 && (
             <button className="archive-toggle" onClick={() => setShowArchived((v) => !v)}>
-              Архив ({archivedConversations.length}) {showArchived ? "−" : "+"}
+              Archive ({archivedConversations.length}) {showArchived ? "−" : "+"}
             </button>
           )}
           {showArchived && visibleArchived.map((c) => (
             <div className="conv-row archived" key={c.id}>
-              <span className="conv-title">{c.title || "Без названия"}</span>
+              <span className="conv-title">{c.title || "Untitled"}</span>
               <button
                 className="conv-action"
                 onClick={(e) => restoreConv(c.id, e)}
-                title="Вернуть из архива"
-                aria-label={`Вернуть ${c.title || "беседу"} из архива`}
+                title="Restore from archive"
+                aria-label={`Restore ${c.title || "thread"} from archive`}
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">
                   <path d="M4 7h16v13H4zM3 3h18v4H3zM12 17v-6m0 0-3 3m3-3 3 3" />
@@ -898,7 +898,7 @@ export default function App() {
           <button
             className="chrome-icon"
             onClick={() => window.matchMedia("(max-width: 780px)").matches ? setMobilePane("chats") : setSidebarOpen((value) => !value)}
-            aria-label={sidebarOpen ? "Скрыть список бесед" : "Открыть список бесед"}
+            aria-label={sidebarOpen ? "Hide thread list" : "Show thread list"}
             title="Toggle threads · Ctrl/Cmd+B"
           >
             <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg>
@@ -907,7 +907,7 @@ export default function App() {
             <span className={`dot ${statusDot}`} />
             <div><h1>{activeConversationTitle}</h1><small>{selectedWorkspaceName} · {agentId === "__codex_direct__" ? "Codex direct" : agentId ? agents.find((agent) => agent.id === agentId)?.name || agentId : "Claude orchestrator"}</small></div>
           </div>
-          <div className="view-switch" role="tablist" aria-label="Главный экран">
+          <div className="view-switch" role="tablist" aria-label="Main view">
             <button role="tab" aria-selected={mainView === "chat"} className={mainView === "chat" ? "active" : ""} onClick={() => setMainView("chat")}>Chat</button>
             <button role="tab" aria-selected={mainView === "workspace"} className={mainView === "workspace" ? "active" : ""} onClick={() => setMainView("workspace")} title="Workspace Console · Ctrl/Cmd+J">
               Workspace
@@ -935,16 +935,16 @@ export default function App() {
           </div>
           {run && <span className={`header-run-state ${run.status}`}><span className={`dot ${isRunning(run) ? "run" : run.status === "done" ? "ok" : "err"}`} />run #{run.id} · {run.status}</span>}
           {messages.some((m) => m.role === "error") && (
-            <button className="chrome-icon error" onClick={clearFailed} title="Убрать ошибки из истории" aria-label="Очистить ошибки">
+            <button className="chrome-icon error" onClick={clearFailed} title="Clear errors from history" aria-label="Clear errors">
               <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><path d="M5 5l14 14m0-14L5 19" /></svg>
             </button>
           )}
           {isRunning(run) && (
-            <button className="chrome-icon stop" onClick={() => runControl(api.cancelRun, run)} title="Остановить активный прогон" aria-label="Остановить активный прогон">
+            <button className="chrome-icon stop" onClick={() => runControl(api.cancelRun, run)} title="Stop the active run" aria-label="Stop the active run">
               <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><rect x="6" y="6" width="12" height="12" rx="1" /></svg>
             </button>
           )}
-          <button className={`chrome-icon inspector-toggle ${inspectorOpen ? "active" : ""}`} onClick={toggleInspector} aria-label="Переключить Inspector" title="Toggle inspector · Ctrl/Cmd+\\">
+          <button className={`chrome-icon inspector-toggle ${inspectorOpen ? "active" : ""}`} onClick={toggleInspector} aria-label="Toggle inspector" title="Toggle inspector · Ctrl/Cmd+\\">
             <svg viewBox="0 0 24 24" aria-hidden="true" className="icon"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></svg>
           </button>
         </div>
@@ -952,9 +952,9 @@ export default function App() {
         <div className={`messages ${mainView === "workspace" ? "view-hidden" : ""}`}>
           {bootError && (
             <div className="msg error" role="alert">
-              <div className="msg-role">backend недоступен</div>
+              <div className="msg-role">backend unreachable</div>
               {bootError}
-              {"\n\n"}Подними backend: uvicorn app.main:app --port 8787
+              {"\n\n"}Start the backend: uvicorn app.main:app --port 8787
             </div>
           )}
 
@@ -992,7 +992,7 @@ export default function App() {
                 data-engine={engineTag}
                 role={m.role === "error" ? "alert" : m.meta?.runId ? "button" : undefined}
                 tabIndex={m.meta?.runId ? 0 : undefined}
-                aria-label={m.meta?.runId ? `Открыть работу run ${m.meta.runId}` : undefined}
+                aria-label={m.meta?.runId ? `Open run ${m.meta.runId} activity` : undefined}
                 onClick={() => m.meta?.runId && inspectMessageRun(m.meta.runId)}
                 onKeyDown={(event) => {
                   if (m.meta?.runId && (event.key === "Enter" || event.key === " ")) {
@@ -1012,7 +1012,7 @@ export default function App() {
                       <span>{m.meta.inTok}→{m.meta.outTok ?? "?"} tok</span>
                     )}
                     {m.meta.cost != null && <span>${m.meta.cost.toFixed(4)}</span>}
-                    {m.meta.runId && <span>run #{m.meta.runId} · открыть работу</span>}
+                    {m.meta.runId && <span>run #{m.meta.runId} · open activity</span>}
                   </div>
                 )}
               </div>
@@ -1061,7 +1061,7 @@ export default function App() {
                     )}
                   </svg>
                   {a.name}
-                  <button className="chip-x" onClick={() => removeAttachment(a.path)} aria-label={`Убрать ${a.name}`}>
+                  <button className="chip-x" onClick={() => removeAttachment(a.path)} aria-label={`Remove ${a.name}`}>
                     ×
                   </button>
                 </span>
@@ -1090,11 +1090,11 @@ export default function App() {
           {/* Workspace + role + provider-specific effort/mode controls. */}
           <div className="controls">
             <div className="ctrl workspace-ctrl">
-              <label title="Папка, в которой работает агент (как рабочая папка в VS Code)">
+              <label title="The folder this agent works in (like a VS Code working folder)">
                 Workspace
               </label>
               <select value={cwd} onChange={(e) => setCwd(e.target.value)}>
-                <option value="">Workbench (корень)</option>
+                <option value="">Workbench (root)</option>
                 {workspaces.map((w) => (
                   <option key={w.path} value={w.path} title={w.path}>
                     {w.name}
@@ -1104,10 +1104,10 @@ export default function App() {
             </div>
 
             <div className="ctrl access-ctrl">
-              <label title="Права этого конкретного прогона">Access</label>
+              <label title="Permissions for this specific run">Access</label>
               <select value={sandbox} onChange={(e) => setSandbox(e.target.value)}>
-                <option value="read-only">только чтение</option>
-                <option value="workspace-write">разрешить изменения</option>
+                <option value="read-only">read-only</option>
+                <option value="workspace-write">allow changes</option>
               </select>
             </div>
 
@@ -1116,7 +1116,7 @@ export default function App() {
               <button
                 className="attach-btn"
                 onClick={() => fileInput.current?.click()}
-                title="Прикрепить картинку/файл (Codex)"
+                title="Attach an image/file (Codex)"
                 disabled={!!bootError}
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">
@@ -1136,8 +1136,8 @@ export default function App() {
             <div className="ctrl role-ctrl">
               <label>Role</label>
               <select value={agentId} onChange={(e) => onAgentChange(e.target.value)}>
-                <option value="">Claude - оркестратор (auto)</option>
-                <option value="__codex_direct__">Codex - исполнитель (direct)</option>
+                <option value="">Claude - orchestrator (auto)</option>
+                <option value="__codex_direct__">Codex - executor (direct)</option>
                 {agents.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name}
@@ -1226,7 +1226,7 @@ export default function App() {
             {advanced && (
               <>
                 <div className="ctrl">
-                  <label title="Открывать видимое окно терминала на каждый прогон">
+                  <label title="Open a visible terminal window for every run">
                     <input type="checkbox" checked={visibleConsole} onChange={(e) => setVisibleConsole(e.target.checked)} /> console
                   </label>
                 </div>
@@ -1284,7 +1284,7 @@ export default function App() {
       />
 
       {mobilePane && (
-        <button className="mobile-scrim" onClick={() => setMobilePane(null)} aria-label="Закрыть панель" />
+        <button className="mobile-scrim" onClick={() => setMobilePane(null)} aria-label="Close panel" />
       )}
 
       <CommandPalette open={paletteOpen} items={commandItems} onClose={() => setPaletteOpen(false)} />
@@ -1303,34 +1303,34 @@ export default function App() {
         <div className="modal-backdrop" onClick={() => setMemoryAgent(null)}>
           <div className="modal memory-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <h2>Память: {memoryAgent.name}</h2>
-              <button className="icon-btn" onClick={() => setMemoryAgent(null)} title="Закрыть">
+              <h2>Memory: {memoryAgent.name}</h2>
+              <button className="icon-btn" onClick={() => setMemoryAgent(null)} title="Close">
                 ×
               </button>
             </div>
             <div className="modal-body">
               <div className="memory-content">
-                {memoryAgent.loading ? "загрузка…" : memoryAgent.memory || "Память пока пуста."}
+                {memoryAgent.loading ? "loading…" : memoryAgent.memory || "Memory is empty so far."}
               </div>
               <label className="field">
-                <span>Новый факт или правило</span>
+                <span>New fact or rule</span>
                 <textarea
                   value={memoryNote}
                   onChange={(e) => setMemoryNote(e.target.value)}
                   rows={4}
-                  placeholder="Короткая проверенная заметка для будущих запусков"
+                  placeholder="A short, verified note for future runs"
                 />
               </label>
               {memoryError && <div className="form-error">{memoryError}</div>}
             </div>
             <div className="modal-foot">
               <button className="danger" onClick={clearCurrentAgentMemory} disabled={memoryBusy || !memoryAgent.memory}>
-                Очистить
+                Clear
               </button>
               <span className="spacer" />
-              <button onClick={() => setMemoryAgent(null)} disabled={memoryBusy}>Закрыть</button>
+              <button onClick={() => setMemoryAgent(null)} disabled={memoryBusy}>Close</button>
               <button className="send" onClick={appendAgentMemory} disabled={memoryBusy || !memoryNote.trim()}>
-                {memoryBusy ? "…" : "Добавить"}
+                {memoryBusy ? "…" : "Add"}
               </button>
             </div>
           </div>

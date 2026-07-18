@@ -73,7 +73,7 @@ export async function downloadBackup() {
 // ---- conversations (threads) ----
 export const listConversations = (archived = false) =>
   req(`/api/conversations?archived=${archived}`);
-export const createConversation = (title = "Новый чат") =>
+export const createConversation = (title = "New chat") =>
   req("/api/conversations", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
