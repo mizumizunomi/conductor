@@ -141,4 +141,4 @@ last refresh; compact header meters open the same detail view. The composer also
 currently selected engine. At 25% or less it presents an explicit fallback action, but never changes
 Claude/Codex roles by itself. Codex account activity is shown as a recent token mini-chart.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for data flow and recovery details, and [PLAN.md](PLAN.md) for project history.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for data flow and recovery details.

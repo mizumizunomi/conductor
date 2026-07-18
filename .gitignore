@@ -34,3 +34,6 @@ Thumbs.db
 .env
 *.secret
 auth.json
+
+# Internal dev journal — not for public repo (see README/ARCHITECTURE instead)
+PLAN.md
